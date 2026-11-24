@@ -3,6 +3,7 @@
 Validates the observations array from a provider report submission.
 Required fields: transaction_guid, concept_guid, value, response_type.
 Optional fields (passed through, no validation): unit, notes, recorded_at.
+Optional and validated (#1054): status, result_id — see observation_status.py.
 Validates response_type constraints.
 
 Aligned with provider.pdhc's guided_response.py submission format.
@@ -22,6 +23,7 @@ logger = logging.getLogger(__name__)
 # canonical, so a provider sending `choice` is still told what the six values
 # are rather than quietly accepted into a widened wire format.
 from .response_types import CANONICAL as VALID_RESPONSE_TYPES
+from . import observation_status as _obs_status
 
 
 class ObservationValidationResult:
@@ -97,6 +99,11 @@ class ObservationValidator:
                 f'Invalid response_type "{response_type}". '
                 f'Must be one of: {", ".join(VALID_RESPONSE_TYPES)}',
             )
+
+        # #1054: the source's own status and result id (both optional;
+        # absent status = final). An unknown status is refused, never coerced.
+        for _field, _msg in _obs_status.check(obs):
+            result.add_error(index, _field, _msg)
 
         # Type-specific validation
         if response_type and 'value' in obs:

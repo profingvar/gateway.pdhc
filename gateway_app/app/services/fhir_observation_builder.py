@@ -25,6 +25,7 @@ VALUE_SYSTEM = 'https://plan.pdhc.se/api/v1/lookup/values'
 # tuple, which is what drifted from the producer.
 from .response_types import is_survey, normalise  # noqa: E402
 from . import data_origin as _origin  # noqa: E402
+from . import observation_status as _obs_status  # noqa: E402
 
 
 def _unit_fields(base, unit_display, unit_code):
@@ -151,7 +152,8 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
         'resourceType': 'Observation',
         'id': raw.get('id', row.guid),
         'meta': {'profile': ['http://hl7.org/fhir/StructureDefinition/Observation']},
-        'status': 'final',
+        # #1054: the source's status; absent = final (every pre-#1054 row).
+        'status': _obs_status.effective(raw),
         'category': [{
             'coding': [{
                 'system': 'http://terminology.hl7.org/CodeSystem/observation-category',
@@ -178,6 +180,14 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
         'effectiveDateTime': eff,
         'issued': (row.received_at.isoformat() if row.received_at else None),
     }
+
+    # #1054: the provider's own result id, namespaced per provider org. The
+    # SAME identifier on a later delivery (status corrected/amended/
+    # entered-in-error) is how the CDR knows it is a new version of this
+    # result rather than a second observation.
+    _ident = _obs_status.identifier(getattr(row, 'provider_org_guid', None), raw)
+    if _ident:
+        obs['identifier'] = _ident
 
     # --- Value: typed on the declared response_type (#489.1/2/3) ---
     # Unit reference routes through plan.pdhc's unit catalog (platform

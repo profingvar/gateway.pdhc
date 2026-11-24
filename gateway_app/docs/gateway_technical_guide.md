@@ -61,6 +61,48 @@ Accepted observations are inserted into `cdr_delivery_log` with `status='pending
 - Delivery goes through `CdrClient.deliver_one` → `POST {CDR_BASE_URL}/api/v1/ingest` with headers `X-Source-Service: gateway.pdhc`, `X-Service-Key: GATEWAY_PDHC_SERVICE_KEY`, `X-Request-Id`, and `X-Operator-Session-Id` (replayed from the row so the chain-of-custody survives the async gap).
 - The payload includes the FHIR R5 resource, provenance re-hydrated from the SR context (best-effort — a context-fetch failure does not block delivery), and the **canonical typed observation** (`build_canonical_observation`, #500). The canonical core is also carried inside the FHIR resource as extension `urn:pdhc:fhir:extension:canonical-observation`, so the openEHR projection (rosetta, #501) reads real typed values rather than the lossy FHIR `value[x]`.
 
+### Observation status and the provider result identifier (#1054)
+
+record.pdhc stage 2 (`../plans/record_pdhc_plan.md` §5). One module,
+`app/services/observation_status.py`, owns the contract; the validator, the
+ingestion dedup and the builder call it.
+
+- **Status.** `Observation.status` comes from the observation entry's own
+  `status` (`preliminary`, `final`, `amended`, `corrected`,
+  `entered-in-error`). Absent (or JSON null) → `final`, which is what every
+  pre-#1054 row and integration gets. Anything else is a per-observation
+  `VALIDATION_ERROR` (422, `observation_index` + `field: status`) and nothing in
+  the report is stored — the same treatment as an unknown `response_type`. The
+  builder raises `InvalidObservationStatus` for a queued row whose status is
+  outside the set (unreachable after validation); the forwarder logs and
+  retries it rather than publishing it as `final`. Until #1054 the builder
+  hard-coded `final`. The report-level `status` is the SR lifecycle and is NOT
+  this field.
+- **Identifier.** The entry's `result_id` (1–128 chars, string) becomes
+  `Observation.identifier = [{use: official, system:
+  https://gateway.pdhc.se/fhir/NamingSystem/provider-result/<provider_org_guid>,
+  value: <result_id>}]`. The provider org is the PAT's, never the body's, so two
+  providers cannot collide or write into each other's namespace. No provider
+  org (the patient-card path) → no identifier, rather than an unscoped one.
+  `amended`/`corrected`/`entered-in-error` REQUIRE `result_id`: a correction
+  cdr cannot link would be a second, contradicting observation.
+- **Versioning contract with cdr.** A correction reaches cdr1 as a NEW
+  delivery (new row, new `Observation.id` = row guid) carrying the SAME
+  `identifier` and the new `status`/value. cdr (#1054, cdr side) versions the
+  existing observation on that identifier. cdr already stored
+  `fhir_resource.status` before #1054; it only ever saw `final`.
+- **Idempotency.** `dedup_key` for a `final` observation (explicit or absent) is
+  unchanged: `sha256(patient|transaction|recorded_at)`, so identical resends are
+  ignored as before and rows stored before #1054 still dedupe new ones. For any
+  other status the key also covers status, `result_id`, value and
+  `value_display` — otherwise a correction (same tx and recorded_at) is dropped
+  as `duplicate_prior_submission`, which is what would have happened before.
+  A resend of the same correction is still ignored. Consequence, documented to
+  providers: a changed value sent with `final` is still a duplicate; use
+  `corrected`. The batch fast path (`payload_hash` per SR) is untouched.
+- Tests: `tests/test_observation_status_1054.py` (29), each guard
+  mutation-checked.
+
 ### QuestionnaireResponse reports and the EPS review marker (#1043)
 
 A report whose `report_payload` is a FHIR `QuestionnaireResponse` is stored as

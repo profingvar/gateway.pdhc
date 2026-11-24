@@ -336,3 +336,10 @@ false for 11 files; a hand survey cannot be the gate here.
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/docs/gateway_technical_guide.md, docs/gateway_user_guide.md, docs/api_documentation.md
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/progress.md, changed_files.md
 - /Users/martiningvar/T7_sidewinder/plans/patient_app_contract.md — Deviations [v2 gateway]
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/observation_status.py (NEW, #1054)
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/observation_validator.py — #1054 status/result_id validation
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/report_ingestion.py — #1054 dedup key for non-final statuses
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/fhir_observation_builder.py — #1054 status pass-through, identifier
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/tests/test_observation_status_1054.py (NEW)
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/docs/api_documentation.md, docs/gateway_technical_guide.md — #1054
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/progress.md, changed_files.md — #1054

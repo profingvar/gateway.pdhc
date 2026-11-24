@@ -50,6 +50,7 @@ from .observation_validator import ObservationValidator
 from .sso_service import current_session_id
 from . import data_origin as _origin
 from . import review as _review
+from . import observation_status as _obs_status  # #1054
 
 logger = logging.getLogger(__name__)
 
@@ -504,11 +505,15 @@ class ReportIngestionService:
         seen_in_batch = set()
         if observations:
             for idx, obs in enumerate(observations):
-                dedup_key = CdrDeliveryLog.compute_dedup_key(
-                    patient_guid,
-                    obs.get('transaction_guid'),
-                    obs.get('recorded_at'),
-                )
+                # #1054: unchanged for a final observation; a preliminary or a
+                # correction also keys on status/result_id/value, so it is not
+                # swallowed as a duplicate of the result it supersedes.
+                dedup_key = _obs_status.dedup_key(
+                    CdrDeliveryLog.compute_dedup_key(
+                        patient_guid,
+                        obs.get('transaction_guid'),
+                        obs.get('recorded_at'),
+                    ), obs)
                 if dedup_key:
                     # Intra-batch dedup (first wins).
                     if dedup_key in seen_in_batch:

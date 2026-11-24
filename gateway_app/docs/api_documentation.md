@@ -68,12 +68,43 @@ X-Correlation-Id: <optional-trace-id>
         "response_type": "numeric",
         "unit": "bpm",
         "notes": "Resting heart rate",
-        "recorded_at": "2026-03-25T10:00:00Z"
+        "recorded_at": "2026-03-25T10:00:00Z",
+        "status": "final",
+        "result_id": "LAB-2026-000123"
       }
     ]
   }
 }
 ```
+
+**Observation status and your result id (#1054).** Two optional fields on each
+observation. They are separate from the report-level `status` above, which is
+the ServiceRequest's lifecycle (`in-progress` / `completed`).
+
+| field | values | if absent |
+|---|---|---|
+| `status` | `preliminary`, `final`, `amended`, `corrected`, `entered-in-error` | `final` |
+| `result_id` | your own id for this result, a string of 1–128 characters | no identifier is sent on |
+
+- Any other `status` (including `cancelled`, `pending`, upper case, or a
+  non-string) refuses the report with `422 VALIDATION_ERROR`; the `details`
+  entry names the `observation_index` and `field: "status"`. It is never
+  silently turned into `final`. JSON `null` counts as absent.
+- `result_id` becomes `Observation.identifier` with system
+  `https://gateway.pdhc.se/fhir/NamingSystem/provider-result/<your provider org guid>`.
+  Send the same `result_id` for the same result every time.
+- **To change a result you already reported**, send it again with the SAME
+  `result_id`, `transaction_guid` and `recorded_at`, the new value, and status
+  `corrected` (a wrong value fixed), `amended` (added to or changed after
+  release) or `entered-in-error` (should never have been reported). These three
+  statuses REQUIRE `result_id` and are refused without it, because the clinical
+  repository uses it to file the change as a new version of your earlier result.
+- `preliminary` followed by `final` for the same result works the same way:
+  same `result_id`, new status.
+- Re-sending a `final` result with an unchanged `transaction_guid` and
+  `recorded_at` is still ignored as a duplicate (`duplicate_prior_submission`),
+  exactly as before, even if the value differs. Use `corrected` to change it.
+  Re-sending the identical correction is also ignored.
 
 **Response 202 Accepted:**
 ```json
@@ -97,6 +128,7 @@ X-Correlation-Id: <optional-trace-id>
 | 403 | GRANT_TOKEN_INVALID | HMAC verification failed |
 | 403 | GRANT_EXPIRED | Grant token expired |
 | 422 | VALIDATION_ERROR | Observation validation failed (details array) |
+| 422 | VALIDATION_ERROR | …including an unknown observation `status`, a malformed `result_id`, or a correction without `result_id` (#1054) |
 
 ---
 
