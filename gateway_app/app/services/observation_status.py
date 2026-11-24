@@ -27,6 +27,7 @@ This is per OBSERVATION. The report-level ``status`` (``in-progress`` /
 """
 import hashlib
 import json
+import uuid
 
 DEFAULT = 'final'
 ALLOWED = ('preliminary', 'final', 'amended', 'corrected', 'entered-in-error')
@@ -92,6 +93,52 @@ def effective(raw):
 
 def result_system(provider_org_guid):
     return f'{RESULT_ID_SYSTEM_PREFIX}{provider_org_guid}'
+
+
+def observation_id(provider_org_guid, raw):
+    """The stable ``Observation.id`` for a provider's result, or None.
+
+    cdr versions an observation on ``fhir_resource.id`` (same id + same
+    patient + same source service = a new version of the live row; the cdr
+    side of #1054). The per-delivery row guid differs on every delivery, so a
+    correction under it would be a second observation. When the provider names
+    its result, the id is ``uuid5(NAMESPACE_URL, "<system>|<result_id>")`` —
+    the FHIR token of the identifier — so every delivery of that result
+    carries the same id, and two providers' ids can never collide. Without a
+    result_id (or a provider org) the caller keeps the pre-#1054 id.
+    """
+    rid = (raw or {}).get('result_id')
+    if not rid or not provider_org_guid:
+        return None
+    return str(uuid.uuid5(uuid.NAMESPACE_URL,
+                          f'{result_system(provider_org_guid)}|{rid}'))
+
+
+#: The cdr's version rules (cdr side of #1054), checked at gateway ingestion
+#: so the provider hears about a refused transition in its 202/409 response,
+#: per item, instead of the row failing silently at the forwarder.
+REFUSED_TRANSITION = 'STATUS_TRANSITION_REFUSED'
+REFUSED_RESULT_ID_REUSED = 'RESULT_ID_REUSED'
+
+
+def transition_refusal(prev_status, new_status):
+    """A message when ``prev -> new`` is a version cdr refuses, else None.
+
+    ``prev_status`` None = no earlier delivery of this result (nothing to
+    conflict with). The caller turns a stored pre-#1054 row's missing status
+    into ``final`` before asking. ``new_status`` None = absent = final.
+    """
+    if prev_status is None:
+        return None
+    prev = prev_status
+    new = new_status or DEFAULT
+    if prev == 'entered-in-error':
+        return ('this result was reported entered-in-error; nothing may '
+                'follow it. Report a new result under a new result_id.')
+    if new == 'preliminary' and prev in ('final', 'amended', 'corrected'):
+        return (f'this result is already {prev}; it cannot go back to '
+                f'preliminary.')
+    return None
 
 
 def identifier(provider_org_guid, raw):

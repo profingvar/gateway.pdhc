@@ -150,7 +150,10 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
 
     obs = {
         'resourceType': 'Observation',
-        'id': raw.get('id', row.guid),
+        # #1054: stable per provider result when it names one (cdr versions on
+        # this id); otherwise unchanged — the row guid, new per delivery.
+        'id': (_obs_status.observation_id(getattr(row, 'provider_org_guid', None), raw)
+               or raw.get('id', row.guid)),
         'meta': {'profile': ['http://hl7.org/fhir/StructureDefinition/Observation']},
         # #1054: the source's status; absent = final (every pre-#1054 row).
         'status': _obs_status.effective(raw),
@@ -181,10 +184,8 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
         'issued': (row.received_at.isoformat() if row.received_at else None),
     }
 
-    # #1054: the provider's own result id, namespaced per provider org. The
-    # SAME identifier on a later delivery (status corrected/amended/
-    # entered-in-error) is how the CDR knows it is a new version of this
-    # result rather than a second observation.
+    # #1054: the provider's own result id, namespaced per provider org.
+    # PROVENANCE: cdr matches versions on `id` above, not on this.
     _ident = _obs_status.identifier(getattr(row, 'provider_org_guid', None), raw)
     if _ident:
         obs['identifier'] = _ident

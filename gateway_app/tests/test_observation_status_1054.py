@@ -1,13 +1,20 @@
 """#1054 (record.pdhc stage 2): observation status from the source, and the
-provider's own result id as a stable Observation.identifier.
+provider's own result id as a stable Observation.id (cdr's version key) plus
+Observation.identifier (provenance).
 
 Through the real entry point (POST /api/v1/provider/report/<sr>) and then the
 real builder over the row that was stored, so what is asserted is what the
 forwarder would send to cdr1.
 """
+import uuid
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
 import pytest
 
 from app.models import CdrDeliveryLog
+from app.services import cdr_forwarder
+from app.services.cdr_client import CdrClient
 from app.services import observation_status as st
 from app.services.fhir_observation_builder import build_fhir_observation
 from tests.test_report_submission import _patch_all_upstreams
@@ -16,6 +23,11 @@ from tests.test_fhir_observation_builder import _row
 ORG = 'org-aaa'                       # the provider org of _mock_pat_ok
 SYSTEM = f'https://gateway.pdhc.se/fhir/NamingSystem/provider-result/{ORG}'
 AT = '2026-11-24T08:00:00Z'
+
+
+def _sid(rid):
+    """What the stable id must be: uuid5 of the identifier's FHIR token."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f'{SYSTEM}|{rid}'))
 
 
 def _obs(value=72, tx='tx-S', recorded_at=AT, **extra):
@@ -50,6 +62,9 @@ def test_missing_status_still_yields_final(client, app, db):
     (fhir,) = _built('sr-1054-a')
     assert fhir['status'] == 'final'
     assert 'identifier' not in fhir          # no result_id sent, none invented
+    row = CdrDeliveryLog.query.filter_by(service_request_guid='sr-1054-a').one()
+    assert fhir['id'] == row.guid            # id unchanged without a result_id
+    assert row.source_observation_id is None
 
 
 @pytest.mark.parametrize('status', st.ALLOWED)
@@ -121,8 +136,18 @@ def test_correction_reaches_cdr_with_the_same_identifier(client, app, db):
     assert r2.get_json()['action'] == 'created', r2.get_json()
     first, second = _built(sr)
     assert first['status'] == 'final' and second['status'] == 'corrected'
+    # cdr versions on `id`: the SAME id on both deliveries is the contract
+    assert first['id'] == second['id'] == _sid('LAB-7')
     assert first['identifier'] == second['identifier']
     assert second['valueQuantity']['value'] == 75.0
+
+
+def test_same_result_id_from_another_provider_is_another_observation():
+    a = build_fhir_observation(_row({'value': 1, 'response_type': 'numeric',
+                                     'result_id': 'R1'}, provider_org_guid='org-a'))
+    b = build_fhir_observation(_row({'value': 1, 'response_type': 'numeric',
+                                     'result_id': 'R1'}, provider_org_guid='org-b'))
+    assert a['id'] != b['id']
 
 
 def test_preliminary_then_final_both_reach_cdr(client, app, db):
@@ -177,3 +202,118 @@ def test_resending_the_same_correction_is_ignored(client, app, db):
     d = r.get_json()
     assert d['observations_stored'] == 1
     assert d['observations_ignored'][0]['observation_index'] == 0
+
+
+# ── transitions cdr refuses are refused here, per item ───────────────────
+
+def test_final_back_to_preliminary_is_refused_per_item(client, app, db):
+    sr = 'sr-1054-back'
+    _post(client, sr, [_obs(72, result_id='LAB-20')])
+    r = _post(client, sr, [_obs(70, status='preliminary', result_id='LAB-20'),
+                           _obs(5, tx='tx-ok')])
+    assert r.status_code == 202
+    d = r.get_json()
+    assert d['action'] == 'partial' and d['observations_stored'] == 1
+    (rej,) = d['observations_rejected']
+    assert rej['code'] == 'STATUS_TRANSITION_REFUSED'
+    assert rej['observation_index'] == 0 and rej['previous_status'] == 'final'
+    assert rej['result_id'] == 'LAB-20'
+
+
+def test_every_item_refused_is_a_409(client, app, db):
+    sr = 'sr-1054-409'
+    _post(client, sr, [_obs(72, status='entered-in-error', result_id='LAB-21')])
+    r = _post(client, sr, [_obs(73, status='corrected', result_id='LAB-21')])
+    assert r.status_code == 409
+    d = r.get_json()
+    assert d['code'] == 'STATUS_TRANSITION_REFUSED'
+    assert d['details'][0]['previous_status'] == 'entered-in-error'
+    assert CdrDeliveryLog.query.filter_by(service_request_guid=sr).count() == 1
+
+
+def test_transition_inside_one_batch_is_checked(client, app, db):
+    r = _post(client, 'sr-1054-inbatch',
+              [_obs(72, result_id='LAB-22'),
+               _obs(70, tx='tx-S2', status='preliminary', result_id='LAB-22')])
+    d = r.get_json()
+    assert d['observations_stored'] == 1
+    assert d['observations_rejected'][0]['observation_index'] == 1
+
+
+def test_a_failed_delivery_is_not_the_previous_state(client, app, db):
+    """cdr never stored a row that failed terminally, so it cannot block."""
+    sr = 'sr-1054-failed'
+    _post(client, sr, [_obs(72, result_id='LAB-23')])
+    CdrDeliveryLog.query.filter_by(service_request_guid=sr).one().status = 'failed'
+    db.session.commit()
+    r = _post(client, sr, [_obs(70, status='preliminary', result_id='LAB-23')])
+    assert r.status_code == 202 and r.get_json()['action'] == 'created'
+
+
+def test_result_id_reused_for_another_patient_is_refused(client, app, db):
+    db.session.add(CdrDeliveryLog(
+        patient_guid='someone-else', service_request_guid='sr-other',
+        provider_org_guid=ORG, source_observation_id=_sid('LAB-24'),
+        fhir_observation_json={'status': 'final'}, status='delivered'))
+    db.session.commit()
+    r = _post(client, 'sr-1054-reuse', [_obs(72, result_id='LAB-24')])
+    assert r.status_code == 409
+    assert r.get_json()['details'][0]['code'] == 'RESULT_ID_REUSED'
+
+
+@pytest.mark.parametrize('prev,new,refused', [
+    ('final', 'preliminary', True), ('corrected', 'preliminary', True),
+    ('amended', 'preliminary', True), ('entered-in-error', 'final', True),
+    ('entered-in-error', 'entered-in-error', True),
+    ('preliminary', 'preliminary', False), ('preliminary', 'final', False),
+    ('final', 'corrected', False), ('corrected', 'amended', False),
+    ('final', 'entered-in-error', False), (None, 'preliminary', False),
+])
+def test_transition_table(prev, new, refused):
+    assert bool(st.transition_refusal(prev, new)) is refused
+
+
+# ── the forwarder keeps one result's deliveries in order ─────────────────
+
+def _pending(sid, created_at, status='pending'):
+    return CdrDeliveryLog(
+        patient_guid='pat-1', service_request_guid='sr-1', concept_guid='c-1',
+        contract_guid='k-1', provider_org_guid=ORG, source_observation_id=sid,
+        fhir_observation_json={'resourceType': 'Observation'},
+        status=status, created_at=created_at)
+
+
+def test_a_correction_waits_for_its_original(app, db):
+    t0 = datetime(2026, 11, 24, 8, tzinfo=timezone.utc)
+    original = _pending('sid-1', t0)
+    correction = _pending('sid-1', t0 + timedelta(seconds=1))
+    db.session.add_all([original, correction])
+    db.session.flush()
+    with patch.object(cdr_forwarder, '_build_payload', return_value={}), \
+         patch.object(CdrClient, 'deliver_one', return_value={}) as send:
+        assert cdr_forwarder._deliver_one(correction) is False
+        assert send.call_count == 0 and correction.attempt_count == 0  # held, no attempt spent
+        assert cdr_forwarder._deliver_one(original) is True
+        assert cdr_forwarder._deliver_one(correction) is True
+    assert send.call_count == 2
+
+
+def test_rows_without_a_result_id_are_never_held(app, db):
+    t0 = datetime(2026, 11, 24, 8, tzinfo=timezone.utc)
+    a, b = _pending(None, t0), _pending(None, t0 + timedelta(seconds=1))
+    db.session.add_all([a, b])
+    db.session.flush()
+    with patch.object(cdr_forwarder, '_build_payload', return_value={}), \
+         patch.object(CdrClient, 'deliver_one', return_value={}):
+        assert cdr_forwarder._deliver_one(b) is True
+
+
+def test_another_results_pending_row_does_not_hold(app, db):
+    t0 = datetime(2026, 11, 24, 8, tzinfo=timezone.utc)
+    other = _pending('sid-A', t0)
+    mine = _pending('sid-B', t0 + timedelta(seconds=1))
+    db.session.add_all([other, mine])
+    db.session.flush()
+    with patch.object(cdr_forwarder, '_build_payload', return_value={}), \
+         patch.object(CdrClient, 'deliver_one', return_value={}):
+        assert cdr_forwarder._deliver_one(mine) is True

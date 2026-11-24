@@ -503,6 +503,10 @@ class ReportIngestionService:
         stored = []
         ignored = []
         seen_in_batch = set()
+        # #1054: per-item refusals of a version cdr would refuse. The previous
+        # state is read from the log, which includes this batch's own rows
+        # (each is flushed as it is stored).
+        refused_transition = []
         if observations:
             for idx, obs in enumerate(observations):
                 # #1054: unchanged for a final observation; a preliminary or a
@@ -539,6 +543,40 @@ class ReportIngestionService:
                             'receipt_guid': prior.guid,
                         })
                         continue
+                # #1054: a later delivery of a named result is a VERSION in
+                # cdr. Refuse here, per item, what cdr would refuse at the
+                # forwarder (where the provider would never hear of it).
+                source_obs_id = _obs_status.observation_id(provider_org_guid, obs)
+                if source_obs_id:
+                    prev = None
+                    prior_row = (CdrDeliveryLog.query
+                                 .filter(CdrDeliveryLog.source_observation_id == source_obs_id,
+                                         CdrDeliveryLog.status != 'failed')
+                                 .order_by(CdrDeliveryLog.created_at.desc())
+                                 .first())
+                    if prior_row is not None:
+                        prev = (prior_row.patient_guid,
+                                (prior_row.fhir_observation_json or {}).get('status')
+                                or _obs_status.DEFAULT)
+                    problem = code = None
+                    if prev is not None and prev[0] != patient_guid:
+                        code = _obs_status.REFUSED_RESULT_ID_REUSED
+                        problem = ('this result_id was already used for another '
+                                   'patient; a result belongs to one patient.')
+                    elif prev is not None:
+                        problem = _obs_status.transition_refusal(prev[1], obs.get('status'))
+                        code = _obs_status.REFUSED_TRANSITION if problem else None
+                    if problem:
+                        refused_transition.append({
+                            'observation_index': original_index.get(id(obs), idx),
+                            'code': code,
+                            'transaction_guid': obs.get('transaction_guid'),
+                            'result_id': obs.get('result_id'),
+                            'status': obs.get('status') or _obs_status.DEFAULT,
+                            'previous_status': prev[1] if code == _obs_status.REFUSED_TRANSITION else None,
+                            'message': problem,
+                        })
+                        continue
                 # #296: CdrDeliveryLog written directly. No
                 # InboundObservation row. cdr_delivery_log is the sole
                 # queue + dedup index + provenance source for the
@@ -563,6 +601,7 @@ class ReportIngestionService:
                                  or report_data_origin),
                     payload_hash=payload_hash,
                     dedup_key=dedup_key,
+                    source_observation_id=source_obs_id,   # #1054
                     received_at=datetime.now(timezone.utc),
                     fhir_observation_json=obs,
                     operator_session_id=current_session_id(),  # X2 #408
@@ -592,6 +631,18 @@ class ReportIngestionService:
             db.session.add(record)
             db.session.flush()
             stored.append(record)
+
+        if refused_transition:
+            _audit_rejection(service_request_guid, patient_guid,
+                             provider_org_guid, contract_guid,
+                             _obs_status.REFUSED_TRANSITION, refused_transition)
+            if not stored and not ignored:
+                # Nothing accepted: a conflict with what was reported before.
+                raise APIError(
+                    'Every observation conflicts with a result already reported',
+                    code=_obs_status.REFUSED_TRANSITION, status_code=409,
+                    details=refused_transition)
+            rejected_out_of_scope.extend(refused_transition)
 
         # ── Step 10: Audit ──────────────────────────────────────────
         audit = AuditLog(

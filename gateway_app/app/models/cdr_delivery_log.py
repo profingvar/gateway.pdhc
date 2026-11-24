@@ -68,6 +68,12 @@ class CdrDeliveryLog(db.Model):
 
     cdr_resource_id = db.Column(db.String(128), nullable=True)
 
+    # #1054: the stable Observation.id derived from (provider org, the
+    # provider's result_id) — observation_status.observation_id. NULL when the
+    # provider sent no result_id. Every delivery of one result shares it: the
+    # ingestion transition check and the forwarder's ordering hold read it.
+    source_observation_id = db.Column(db.String(36), nullable=True, index=True)
+
     # X2 (#408): the operator session (SSO `sid` claim / X-Operator-Session-Id)
     # under which this observation was ingested, captured at ingest time so the
     # async forwarder can replay it to cdr1 and the Lag (2022:913)

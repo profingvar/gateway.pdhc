@@ -52,6 +52,16 @@ BASE_BACKOFF = 10  # seconds
 BATCH_LIMIT = 50
 
 
+def _older_delivery_pending(log):
+    """True while an earlier row for the same provider result is pending."""
+    return db.session.query(CdrDeliveryLog.guid).filter(
+        CdrDeliveryLog.source_observation_id == log.source_observation_id,
+        CdrDeliveryLog.status == 'pending',
+        CdrDeliveryLog.created_at < log.created_at,
+        CdrDeliveryLog.guid != log.guid,
+    ).first() is not None
+
+
 def run_forwarding_cycle(app):
     """Process one cycle of pending deliveries. Called from APScheduler."""
     with app.app_context():
@@ -156,6 +166,13 @@ def run_forwarding_cycle(app):
 def _deliver_one(log):
     """Attempt one delivery. Returns True on success."""
     now = datetime.now(timezone.utc)
+
+    # #1054: deliveries of ONE provider result go to cdr in the order they
+    # were received. A row waiting out a backoff must not be overtaken by its
+    # own correction: cdr would then file the old value as the newest version.
+    # Held, not attempted — no attempt is spent.
+    if getattr(log, 'source_observation_id', None) and _older_delivery_pending(log):
+        return False
 
     # Per-row backoff check
     if log.attempt_count > 0 and log.last_attempt_at:

@@ -90,9 +90,14 @@ the ServiceRequest's lifecycle (`in-progress` / `completed`).
   non-string) refuses the report with `422 VALIDATION_ERROR`; the `details`
   entry names the `observation_index` and `field: "status"`. It is never
   silently turned into `final`. JSON `null` counts as absent.
-- `result_id` becomes `Observation.identifier` with system
+- `result_id` is how the platform recognises one result across deliveries:
+  every delivery with the same `result_id` (from your organisation) gets the
+  same FHIR `Observation.id`, and the clinical repository files a later one as
+  a new version of the earlier. It is also shown as `Observation.identifier`
+  with system
   `https://gateway.pdhc.se/fhir/NamingSystem/provider-result/<your provider org guid>`.
-  Send the same `result_id` for the same result every time.
+  Send the same `result_id` for the same result every time, and never reuse
+  one for another result or another patient.
 - **To change a result you already reported**, send it again with the SAME
   `result_id`, `transaction_guid` and `recorded_at`, the new value, and status
   `corrected` (a wrong value fixed), `amended` (added to or changed after
@@ -101,6 +106,14 @@ the ServiceRequest's lifecycle (`in-progress` / `completed`).
   repository uses it to file the change as a new version of your earlier result.
 - `preliminary` followed by `final` for the same result works the same way:
   same `result_id`, new status.
+- **Refused changes**, reported per observation in `observations_rejected`
+  (the rest of the report is accepted, `action: "partial"`), or as a whole
+  `409` when no observation could be accepted:
+  - `STATUS_TRANSITION_REFUSED` — a `final`, `amended` or `corrected` result
+    cannot go back to `preliminary`, and nothing may follow
+    `entered-in-error` (report a new result under a new `result_id`). The
+    entry carries `previous_status`.
+  - `RESULT_ID_REUSED` — the `result_id` was already used for another patient.
 - Re-sending a `final` result with an unchanged `transaction_guid` and
   `recorded_at` is still ignored as a duplicate (`duplicate_prior_submission`),
   exactly as before, even if the value differs. Use `corrected` to change it.
@@ -129,6 +142,7 @@ the ServiceRequest's lifecycle (`in-progress` / `completed`).
 | 403 | GRANT_EXPIRED | Grant token expired |
 | 422 | VALIDATION_ERROR | Observation validation failed (details array) |
 | 422 | VALIDATION_ERROR | …including an unknown observation `status`, a malformed `result_id`, or a correction without `result_id` (#1054) |
+| 409 | STATUS_TRANSITION_REFUSED | Every observation conflicts with a result already reported (#1054); see `details` |
 
 ---
 

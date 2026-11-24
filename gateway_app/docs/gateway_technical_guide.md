@@ -25,7 +25,7 @@ Dropped tables (do not reference — they no longer exist):
 
 ### `cdr_delivery_log` (forwarder queue)
 
-Written directly by `ReportIngestionService` (there is no intermediate `InboundObservation` row). Each row carries `patient_guid`, `service_request_guid`, `concept_guid`, `transaction_guid`, `contract_guid`, `provider_org_guid`, `fhir_observation_json`, dedup columns (`payload_hash`, `dedup_key`), `operator_session_id` (X2 #408), and delivery state (`status`, `attempt_count`, `last_attempt_at`, `last_error`, `delivered_at`, `cdr_resource_id`).
+Written directly by `ReportIngestionService` (there is no intermediate `InboundObservation` row). Each row carries `patient_guid`, `service_request_guid`, `concept_guid`, `transaction_guid`, `contract_guid`, `provider_org_guid`, `fhir_observation_json`, dedup columns (`payload_hash`, `dedup_key`), `source_observation_id` (#1054, the stable Observation.id of a provider result), `operator_session_id` (X2 #408), and delivery state (`status`, `attempt_count`, `last_attempt_at`, `last_error`, `delivered_at`, `cdr_resource_id`).
 
 Row status:
 - `pending` — a complete production observation, ready to forward. Requires `service_request_guid`, `concept_guid`, `contract_guid`, `provider_org_guid` (enforced at both the ingest boundary and in the forwarder; a `pending` row with any of these NULL is marked terminally failed rather than shipped dirty).
@@ -78,30 +78,56 @@ ingestion dedup and the builder call it.
   retries it rather than publishing it as `final`. Until #1054 the builder
   hard-coded `final`. The report-level `status` is the SR lifecycle and is NOT
   this field.
-- **Identifier.** The entry's `result_id` (1–128 chars, string) becomes
-  `Observation.identifier = [{use: official, system:
-  https://gateway.pdhc.se/fhir/NamingSystem/provider-result/<provider_org_guid>,
-  value: <result_id>}]`. The provider org is the PAT's, never the body's, so two
-  providers cannot collide or write into each other's namespace. No provider
-  org (the patient-card path) → no identifier, rather than an unscoped one.
-  `amended`/`corrected`/`entered-in-error` REQUIRE `result_id`: a correction
-  cdr cannot link would be a second, contradicting observation.
-- **Versioning contract with cdr.** A correction reaches cdr1 as a NEW
-  delivery (new row, new `Observation.id` = row guid) carrying the SAME
-  `identifier` and the new `status`/value. cdr (#1054, cdr side) versions the
-  existing observation on that identifier. cdr already stored
-  `fhir_resource.status` before #1054; it only ever saw `final`.
+- **Stable `Observation.id` — the version key.** cdr (#1054, cdr side) makes
+  a delivery a NEW VERSION of a live observation when `fhir_resource.id`
+  equals that observation's guid, with the same patient and source service
+  (else 409). cdr does NOT read `identifier`. So when the entry carries
+  `result_id` (1–128 chars, string), the id is
+  `uuid5(NAMESPACE_URL, "<system>|<result_id>")` with system
+  `https://gateway.pdhc.se/fhir/NamingSystem/provider-result/<provider_org_guid>`
+  — every delivery of that result gets the same id, and two providers never
+  collide. Without `result_id` the id is unchanged: `raw['id']` or the row
+  guid (new per delivery). provider1 and cgm send neither today. The provider
+  org is the PAT's, never the body's. No provider org (patient-card path) → no
+  derived id and no identifier.
+- **Identifier (provenance).** The same pair is also emitted as
+  `Observation.identifier = [{use: official, system, value: result_id}]`, so a
+  reader can see the provider's own id. Not a match key.
+- **Corrections require `result_id`.** `amended`/`corrected`/`entered-in-error`
+  without it are a 422: under a row-guid id they would be a second,
+  contradicting observation.
+- **Transitions cdr refuses are refused at ingestion, per item.** The
+  forwarder is asynchronous and providers have no delivery-status read, so a
+  cdr 409 at forward time would only mark the row `failed`. Ingestion reads the
+  latest non-`failed` row with the same `source_observation_id` (this batch's
+  own rows included — each is flushed as stored) and refuses:
+  `final`/`amended`/`corrected` → `preliminary`, anything after
+  `entered-in-error` (code `STATUS_TRANSITION_REFUSED`, with
+  `previous_status`), and a `result_id` already used for another patient
+  (`RESULT_ID_REUSED`). Refused items go into `observations_rejected` and the
+  rest is accepted (`action: partial`); if every item is refused, 409 with the
+  list in `details`. Audited as a rejection.
+- **Status is always explicit on the wire.** cdr answers 422 to a new version
+  without status; the builder always writes one (`final` when absent).
+- **Delivery order per result.** `cdr_delivery_log.source_observation_id`
+  (migration `d4e6f8a0b2c5`, nullable, indexed, no backfill) holds the derived
+  id. The forwarder HOLDS a row (no attempt spent) while an older row with the
+  same id is still `pending`, so a correction cannot overtake an original that
+  is waiting out a backoff — cdr would otherwise file the old value as the
+  newest version. A terminally `failed` older row does not hold it.
 - **Idempotency.** `dedup_key` for a `final` observation (explicit or absent) is
   unchanged: `sha256(patient|transaction|recorded_at)`, so identical resends are
   ignored as before and rows stored before #1054 still dedupe new ones. For any
   other status the key also covers status, `result_id`, value and
   `value_display` — otherwise a correction (same tx and recorded_at) is dropped
-  as `duplicate_prior_submission`, which is what would have happened before.
-  A resend of the same correction is still ignored. Consequence, documented to
-  providers: a changed value sent with `final` is still a duplicate; use
-  `corrected`. The batch fast path (`payload_hash` per SR) is untouched.
-- Tests: `tests/test_observation_status_1054.py` (29), each guard
-  mutation-checked.
+  as `duplicate_prior_submission`. A resend of the same correction is still
+  ignored, and dedup runs BEFORE the transition check, so an identical resend
+  of an old preliminary is "ignored", not "refused". Consequence, documented to
+  providers: a changed value sent with `final` and unchanged tx/recorded_at is
+  still a duplicate; use `corrected`. The batch fast path (`payload_hash` per
+  SR) is untouched.
+- Tests: `tests/test_observation_status_1054.py` (49); 18 revert-the-fix
+  controls each fail their tests.
 
 ### QuestionnaireResponse reports and the EPS review marker (#1043)
 

@@ -343,3 +343,7 @@ false for 11 files; a hand survey cannot be the gate here.
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/tests/test_observation_status_1054.py (NEW)
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/docs/api_documentation.md, docs/gateway_technical_guide.md — #1054
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/progress.md, changed_files.md — #1054
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/models/cdr_delivery_log.py — #1054 source_observation_id
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/migrations/versions/d4e6f8a0b2c5_1054_source_obs_id.py (NEW)
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/cdr_forwarder.py — #1054 per-result ordering hold
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/observation_status.py, report_ingestion.py, fhir_observation_builder.py — #1054 stable id + transition check
