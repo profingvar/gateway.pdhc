@@ -275,55 +275,7 @@ class ReportIngestionService:
                 # plans the provider MUST send the correct guid; the
                 # long-term fix is to surface transaction_guids in the
                 # careplan bundle (TODO).
-                single_txn = (
-                    next(iter(txn_map.values())) if txn_map and len(txn_map) == 1 else None
-                )
-                # Build concept_guid → transaction lookup for providers
-                # that send concept_guid instead of transaction_guid
-                # (older careplans missing transaction_guid field).
-                concept_map = {
-                    t['concept_guid']: t
-                    for t in txn_map.values()
-                    if t.get('concept_guid')
-                }
-                if txn_map:
-                    for obs in obs_list:
-                        txn_guid = obs.get('transaction_guid')
-                        txn = txn_map.get(txn_guid) if txn_guid else None
-                        # Fallback: provider sent concept_guid as transaction_guid
-                        if txn is None and txn_guid:
-                            txn = concept_map.get(txn_guid)
-                            if txn:
-                                obs['transaction_guid'] = txn['transaction_guid']
-                        if txn is None and single_txn is not None:
-                            txn = single_txn
-                            obs['transaction_guid'] = txn['transaction_guid']
-                        if txn is not None:
-                            measurement_concept = (
-                                txn.get('goal_concept_guid')
-                                or txn.get('concept_guid', '')
-                            )
-                            measurement_name = (
-                                txn.get('goal_concept_name')
-                                if txn.get('goal_concept_guid')
-                                else txn.get('concept_name', '')
-                            ) or ''
-                            obs['concept_guid'] = measurement_concept
-                            obs['concept_name'] = measurement_name
-                            obs['response_type'] = (
-                                txn.get('response_type') or obs.get('response_type')
-                            )
-                            obs['unit'] = txn.get('unit') or obs.get('unit', '')
-                            obs['unit_display'] = txn.get('unit_display') or obs.get('unit_display', '')
-                            obs['range_min'] = txn.get('range_min')
-                            obs['range_max'] = txn.get('range_max')
-                            # The concept's SCALE (2026-11-19), from request.pdhc.
-                            obs['scale_min'] = txn.get('scale_min')
-                            obs['scale_max'] = txn.get('scale_max')
-                            obs['requirement_type'] = txn.get('requirement_type', '')
-                            # Preserve the procedure concept for audit —
-                            # we stored over obs['concept_guid'] above.
-                            obs['procedure_concept_guid'] = txn.get('concept_guid')
+                enrich_from_transaction_map(obs_list, txn_map)
 
                 validation = ObservationValidator.validate_observations(obs_list)
                 # #1014: a per-observation data_origin must be valid too.
@@ -370,37 +322,21 @@ class ReportIngestionService:
         # the report is accepted, as for out-of-scope concepts. This is the
         # SCALE, never the plan's clinical target range: a systolic of 160 is
         # exactly what should be stored and flagged, and is accepted.
-        rejected_out_of_scale = []
         original_index = {id(o): i for i, o in enumerate(observations)}
+        rejected_out_of_scale = []
         if observations:
-            kept = []
-            for idx, obs in enumerate(observations):
-                problem = _outside_scale(obs)
-                if problem:
-                    rejected_out_of_scale.append({
-                        'observation_index': idx,
-                        'code': 'OUT_OF_SCALE',
-                        'concept_guid': obs.get('concept_guid'),
-                        'transaction_guid': obs.get('transaction_guid'),
-                        'value': obs.get('value'),
-                        'scale_min': obs.get('scale_min'),
-                        'scale_max': obs.get('scale_max'),
-                        'message': problem,
-                    })
-                else:
-                    kept.append(obs)
+            observations, rejected_out_of_scale = split_out_of_scale(observations)
             if rejected_out_of_scale:
                 _audit_rejection(service_request_guid, patient_guid,
                                  provider_org_guid, contract_guid,
                                  'OUT_OF_SCALE', rejected_out_of_scale)
-                if not kept:
+                if not observations:
                     raise APIError(
                         'All observations are outside their concept scale',
                         code='OUT_OF_SCALE',
                         status_code=422,
                         details=rejected_out_of_scale,
                     )
-            observations = kept
 
         # ── Step 7: Contract scope validation ───────────────────────
         # Partial acceptance: an observation whose (authoritative) concept
@@ -713,6 +649,92 @@ class ReportIngestionService:
         if rejected_out_of_scope:
             resp['observations_rejected'] = rejected_out_of_scope
         return resp
+
+
+def enrich_from_transaction_map(obs_list, txn_map):
+    """Overwrite each observation's concept, unit, ranges and scale from the
+    ServiceRequest's transaction map, in place (the provider report's Step
+    5b; shared with the patient channel, #1072). The client is never the
+    authority on concept, unit or range.
+
+    The concept stamped is the transaction's **goal_concept_guid** (the thing
+    measured), else the transaction's own concept_guid. A guid that is a
+    transaction's concept is accepted in place of its transaction_guid, and a
+    single-transaction SR takes any observation. An observation matching no
+    transaction is left without a concept, which the validator refuses.
+    """
+    single_txn = (
+        next(iter(txn_map.values())) if txn_map and len(txn_map) == 1 else None
+    )
+    # Build concept_guid → transaction lookup for providers
+    # that send concept_guid instead of transaction_guid
+    # (older careplans missing transaction_guid field).
+    concept_map = {
+        t['concept_guid']: t
+        for t in txn_map.values()
+        if t.get('concept_guid')
+    }
+    if txn_map:
+        for obs in obs_list:
+            txn_guid = obs.get('transaction_guid')
+            txn = txn_map.get(txn_guid) if txn_guid else None
+            # Fallback: provider sent concept_guid as transaction_guid
+            if txn is None and txn_guid:
+                txn = concept_map.get(txn_guid)
+                if txn:
+                    obs['transaction_guid'] = txn['transaction_guid']
+            if txn is None and single_txn is not None:
+                txn = single_txn
+                obs['transaction_guid'] = txn['transaction_guid']
+            if txn is not None:
+                measurement_concept = (
+                    txn.get('goal_concept_guid')
+                    or txn.get('concept_guid', '')
+                )
+                measurement_name = (
+                    txn.get('goal_concept_name')
+                    if txn.get('goal_concept_guid')
+                    else txn.get('concept_name', '')
+                ) or ''
+                obs['concept_guid'] = measurement_concept
+                obs['concept_name'] = measurement_name
+                obs['response_type'] = (
+                    txn.get('response_type') or obs.get('response_type')
+                )
+                obs['unit'] = txn.get('unit') or obs.get('unit', '')
+                obs['unit_display'] = txn.get('unit_display') or obs.get('unit_display', '')
+                obs['range_min'] = txn.get('range_min')
+                obs['range_max'] = txn.get('range_max')
+                # The concept's SCALE (2026-11-19), from request.pdhc.
+                obs['scale_min'] = txn.get('scale_min')
+                obs['scale_max'] = txn.get('scale_max')
+                obs['requirement_type'] = txn.get('requirement_type', '')
+                # Preserve the procedure concept for audit —
+                # we stored over obs['concept_guid'] above.
+                obs['procedure_concept_guid'] = txn.get('concept_guid')
+
+
+def split_out_of_scale(observations):
+    """``(kept, rejected)``: Step 6b of the provider report, shared with the
+    patient channel (#1072). ``rejected`` holds the OUT_OF_SCALE entries in
+    the shape the provider report returns them, indexed in ``observations``."""
+    kept, rejected = [], []
+    for idx, obs in enumerate(observations):
+        problem = _outside_scale(obs)
+        if problem:
+            rejected.append({
+                'observation_index': idx,
+                'code': 'OUT_OF_SCALE',
+                'concept_guid': obs.get('concept_guid'),
+                'transaction_guid': obs.get('transaction_guid'),
+                'value': obs.get('value'),
+                'scale_min': obs.get('scale_min'),
+                'scale_max': obs.get('scale_max'),
+                'message': problem,
+            })
+        else:
+            kept.append(obs)
+    return kept, rejected
 
 
 def _outside_scale(obs):

@@ -107,13 +107,15 @@ def _audit_rejected(reason):
 
 
 #: #1049 (contract s7.3): the only machine caller this gateway admits by
-#: service key, and the only route it is admitted to.
+#: service key; admitted to /patient-card and, since #1072, /patient-tasks.
 PATIENTAPP_SOURCE = 'patientapp.pdhc'
 PATIENTAPP_KEY_CONFIG = 'PATIENTAPP_PDHC_SERVICE_KEY'
 
 
 def require_patientapp_key(f):
-    """Decorator for POST /api/v1/patient-card, and nothing else (#1049).
+    """Decorator for POST /api/v1/patient-card (#1049) and the patient-task
+    routes under /api/v1/patient-tasks (#1072), and nothing else.
+    ``tests/test_patient_tasks_1072.py`` inventories every rule carrying it.
 
     Admits exactly ``X-Source-Service: patientapp.pdhc`` with an
     ``X-Service-Key`` equal (constant-time) to gateway's OWN config
@@ -152,6 +154,7 @@ def require_patientapp_key(f):
             }), 401
         g.service_source = PATIENTAPP_SOURCE
         return f(*args, **kwargs)
+    wrapped.patientapp_key_door = True   # read by the route inventory test
     return wrapped
 
 

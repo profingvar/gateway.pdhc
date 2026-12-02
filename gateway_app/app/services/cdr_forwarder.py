@@ -206,7 +206,17 @@ def _deliver_one(log):
     # linkId as concept, the section, the version, and the care unit eps
     # confirmed. Recognised by the row's own marker, never by the NULLs —
     # a broken order-path row must still fail here as before.
-    if is_patient_card_row(log):
+    if is_patient_task_row(log):
+        # #1072: a patient's answer to a task sent to them through the patient
+        # app. It HAS a ServiceRequest, but no contract and no provider
+        # organisation (no PAT, no grant). What stands in for them is the
+        # care unit the ServiceRequest named, captured at ingest.
+        checks = (
+            ('service_request_guid', log.service_request_guid),
+            ('concept_guid',         log.concept_guid),
+            ('patient_org_guid',     log.fhir_observation_json.get('patient_org_guid')),
+        )
+    elif is_patient_card_row(log):
         raw_card = log.fhir_observation_json
         checks = (
             ('concept_guid',     log.concept_guid),
@@ -303,6 +313,22 @@ def is_patient_card_row(log_row) -> bool:
             and not getattr(log_row, 'service_request_guid', None))
 
 
+def is_patient_task_row(log_row) -> bool:
+    """#1072: a row written by POST /api/v1/patient-tasks/<sr>/report.
+
+    The marker ``app/services/patient_tasks.py`` writes (``performer:
+    patient`` + ``patient_task: true``) together with what the row must LACK:
+    a contract and a provider organisation. Every provider row has both (the
+    grant names the contract, the PAT the organisation), so a provider cannot
+    turn its own row into a patient-task row by what it puts in the JSON."""
+    raw = getattr(log_row, 'fhir_observation_json', None)
+    return (isinstance(raw, dict) and raw.get('performer') == 'patient'
+            and raw.get('patient_task') is True
+            and bool(getattr(log_row, 'service_request_guid', None))
+            and not getattr(log_row, 'contract_guid', None)
+            and not getattr(log_row, 'provider_org_guid', None))
+
+
 def _build_payload(log_row):
     """Map a CdrDeliveryLog row to cdr1's ingest payload shape.
 
@@ -390,6 +416,10 @@ def _build_payload(log_row):
         # gateway.pdhc with its own key.
         review_context['card_section'] = raw['card_section']
         review_context['card_version'] = raw['card_version']
+        review_context['source_service'] = raw.get('source_service') or 'patientapp.pdhc'
+    elif is_patient_task_row(log_row):
+        # #1072: who submitted it. The ServiceRequest, the review marker,
+        # data_origin and patient_org_guid are carried by the shared keys.
         review_context['source_service'] = raw.get('source_service') or 'patientapp.pdhc'
     return {
         'patient_guid': log_row.patient_guid,

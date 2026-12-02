@@ -175,6 +175,24 @@ def test_the_key_opens_nothing_else(client, world, method, path):
     assert n_rows() == 0
 
 
+def test_the_key_opens_exactly_the_patient_routes(app):
+    """#1072: the inventory. Every rule whose view carries the patientapp
+    door — /patient-card and the three /patient-tasks routes, nothing more.
+    A new route behind this key must be added here, deliberately."""
+    doors = set()
+    for rule in app.url_map.iter_rules():
+        view = app.view_functions[rule.endpoint]
+        if getattr(view, 'patientapp_key_door', False):
+            for m in rule.methods - {'HEAD', 'OPTIONS'}:
+                doors.add((m, rule.rule))
+    assert doors == {
+        ('POST', '/api/v1/patient-card'),
+        ('GET', '/api/v1/patient-tasks'),
+        ('GET', '/api/v1/patient-tasks/<service_request_guid>'),
+        ('POST', '/api/v1/patient-tasks/<service_request_guid>/report'),
+    }
+
+
 # ── 2. body and section ──────────────────────────────────────────────────
 
 def test_an_item_outside_the_section_is_422_and_nothing_is_stored(client, world):

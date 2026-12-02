@@ -347,3 +347,12 @@ false for 11 files; a hand survey cannot be the gate here.
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/migrations/versions/d4e6f8a0b2c5_1054_source_obs_id.py (NEW)
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/cdr_forwarder.py — #1054 per-result ordering hold
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/observation_status.py, report_ingestion.py, fhir_observation_builder.py — #1054 stable id + transition check
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/patient_tasks.py (NEW) — #1072 patient channel: list/download/report, unit check, request.pdhc patient-channel client
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/api/patient_tasks.py (NEW) — #1072 GET /api/v1/patient-tasks, GET /patient-tasks/<sr>, POST /patient-tasks/<sr>/report
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/api/__init__.py — #1072 register patient_tasks routes
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/api/auth.py — #1072 require_patientapp_key also opens /patient-tasks; marks its views (patientapp_key_door) for the inventory test
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/report_ingestion.py — #1072 enrichment (Step 5b) and OUT_OF_SCALE (Step 6b) lifted into enrich_from_transaction_map / split_out_of_scale, behaviour unchanged
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/app/services/cdr_forwarder.py — #1072 is_patient_task_row; required-field set and source_service for task rows
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/tests/test_patient_tasks_1072.py (NEW)
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/tests/test_patient_card_1049.py — #1072 route inventory test (the key opens exactly /patient-card + 3 /patient-tasks rules)
+- /Users/martiningvar/T7_sidewinder/gateway.pdhc/progress.md, changed_files.md — #1072
