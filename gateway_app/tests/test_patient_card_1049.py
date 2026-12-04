@@ -290,7 +290,7 @@ def test_not_at_the_unit_is_403_and_nothing_is_stored(client, world, setup):
 ])
 def test_eps_unreachable_fails_closed(client, app, world, setup, monkeypatch):
     monkeypatch.delenv('EPS_BASE_URL', raising=False)
-    monkeypatch.delenv('IPS_BASE_URL', raising=False)
+    monkeypatch.delenv('EPS_BASE_URL', raising=False)
     setup(world, app)
     r = post(client)
     assert r.status_code == 503, r.get_json()

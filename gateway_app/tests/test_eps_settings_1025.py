@@ -35,17 +35,19 @@ def test_new_name_wins(env, suffix):
     assert eps_env(suffix) == "new"
 
 
+# Phase 4 (#1028, 2026-12-04): the IPS_* fallback is REMOVED. Each test that
+# proved the old name still worked now proves the old name is never read.
 @pytest.mark.parametrize("suffix", ["BASE_URL", "API_KEY"])
-def test_old_name_still_works(env, suffix):
+def test_old_name_is_never_read(env, suffix):
     env.setenv(f"IPS_{suffix}", "old")
-    assert eps_env(suffix) == "old"
+    assert eps_env(suffix) == ""
 
 
 @pytest.mark.parametrize("suffix", ["BASE_URL", "API_KEY"])
-def test_an_empty_new_name_falls_back_to_the_old(env, suffix):
+def test_an_empty_new_name_does_not_fall_back(env, suffix):
     env.setenv(f"EPS_{suffix}", "")
     env.setenv(f"IPS_{suffix}", "old")
-    assert eps_env(suffix) == "old"
+    assert eps_env(suffix) == ""
 
 
 @pytest.mark.parametrize("suffix", ["BASE_URL", "API_KEY"])
@@ -63,12 +65,12 @@ def test_constructor_takes_the_new_names(env):
     assert c.api_key == "k-new"
 
 
-def test_constructor_still_takes_the_old_names_alone(env):
+def test_constructor_never_takes_the_old_names(env):
     env.setenv("IPS_BASE_URL", "https://ips.example")
     env.setenv("IPS_API_KEY", "k-old")
     c = IpsClient()
-    assert c.base_url == "https://ips.example"
-    assert c.api_key == "k-old"
+    assert c.base_url != "https://ips.example"
+    assert c.api_key != "k-old"
 
 
 def test_constructor_with_nothing_set_fetches_nothing(env):
@@ -93,13 +95,13 @@ def test_default_client_uses_the_new_names(env, no_config):
     assert c._headers()["Authorization"] == "ApiKey k-new"
 
 
-def test_default_client_still_uses_the_old_names_alone(env, no_config):
+def test_default_client_never_uses_the_old_names(env, no_config):
     env.setenv("IPS_BASE_URL", "https://ips.example")
     env.setenv("IPS_API_KEY", "k-old")
     with no_config.app_context():
         c = ips_mod._default_client()
-    assert c.base_url == "https://ips.example"
-    assert c._headers()["Authorization"] == "ApiKey k-old"
+    assert c.base_url != "https://ips.example"
+    assert "k-old" not in c._headers().get("Authorization", "")
 
 
 def test_default_client_with_nothing_set_is_unconfigured(env, no_config):

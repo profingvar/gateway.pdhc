@@ -356,3 +356,5 @@ false for 11 files; a hand survey cannot be the gate here.
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/tests/test_patient_tasks_1072.py (NEW)
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/gateway_app/tests/test_patient_card_1049.py — #1072 route inventory test (the key opens exactly /patient-card + 3 /patient-tasks rules)
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/progress.md, changed_files.md — #1072
+
+- 2026-12-04 #1028 (phase 4 of #1015): EPS_* only - the IPS_* environment fallback is removed; fallback tests flipped to "never read"; .env.example note
