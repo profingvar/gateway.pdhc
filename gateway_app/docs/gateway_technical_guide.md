@@ -261,7 +261,20 @@ Observation has no `basedOn` and `performer = [{"reference": "Patient/<guid>",
 HTTP call to the CDR is still gateway.pdhc with its own key. No receipt push
 and no completion tracking: there is no PAT and no order.
 
-`CDR_FORWARDING_DELETE_AFTER_DELIVERY` is now dead config (there is no local observation row left to delete) and is ignored.
+`CDR_FORWARDING_DELETE_AFTER_DELIVERY` is now dead config (there is no local observation row left to delete) and is ignored. It is superseded by `CDR_DELIVERY_PAYLOAD_RETENTION_DAYS` (below).
+
+### Retention purge (GDPR storage limitation — DPIA B-10, ROPA R-07 / R-07a)
+
+`app/services/retention_purge.py` → `purge_expired_delivery_payloads_and_cache()`:
+
+- **R-07:** on `cdr_delivery_log` rows with `status='delivered'` whose `delivered_at` (or `created_at` when `delivered_at` is NULL) is older than `CDR_DELIVERY_PAYLOAD_RETENTION_DAYS` (default 30; `0` disables), `fhir_observation_json` is replaced by a stub `{status, parent_guid, retention_purged_at}`. `status` is kept because the #1054 transition check reads the prior delivery's status; `parent_guid` because the patient-card duplicate count reads it. All other payload keys (values, units, codes, free text, recorded_at) go. The row and its metadata (guid, patient_guid, payload_hash, dedup_key, provenance columns, status, timestamps, cdr_resource_id) stay for dedup and audit. Pending, failed and skipped rows are never touched. No schema change.
+- **R-07a:** `guid_resolution_cache` rows past `fetched_at + ttl_seconds` are deleted (the table has no `expires_at` column).
+- Runs every `RETENTION_PURGE_INTERVAL_SECONDS` (default 3600, min 60) in its own APScheduler job, independent of `CDR_FORWARDING_ENABLED`; not started under `TESTING` or when retention is 0. Idempotent, so every gunicorn worker may run it. One `retention.purge` audit row (counts only) per run that changed something.
+- Manual run: `flask purge-retention`.
+
+### Admin cross-org read fails closed on audit (DPIA B-10)
+
+For `observations.admin_read` (SU admin outside their scope, with `X-Admin-Justification`), if writing the audit rows fails the transaction is rolled back and the route returns **503** `{"error": "audit_unavailable"}` with no observations. In-scope `observations.read` keeps its previous behaviour.
 
 ## The analyse-pull proxy (`GET /api/v1/observations`)
 

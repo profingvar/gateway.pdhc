@@ -87,6 +87,7 @@ def create_app(config_class=Config):
     _register_stockholm_filter(app)
     _register_cli(app)
     _start_cdr_forwarder_scheduler(app)
+    _start_retention_scheduler(app)
 
     return app
 
@@ -141,6 +142,45 @@ def _start_cdr_forwarder_scheduler(app):
         app.logger.info('CDR forwarder scheduler started (%ds interval)', interval)
     except Exception as e:
         app.logger.warning('Could not start CDR forwarder scheduler: %s', e)
+
+
+def _start_retention_scheduler(app):
+    """Start the GDPR retention purge (DPIA B-10, ROPA R-07/R-07a).
+
+    Runs every RETENTION_PURGE_INTERVAL_SECONDS (default 3600), independent
+    of CDR_FORWARDING_ENABLED: storage limitation applies whether or not the
+    forwarder is on. Not started under TESTING or when
+    CDR_DELIVERY_PAYLOAD_RETENTION_DAYS is 0. The job is idempotent, so
+    every gunicorn worker running it is harmless. A failure here never
+    blocks startup.
+    """
+    if app.config.get('TESTING'):
+        return
+    if int(app.config.get('CDR_DELIVERY_PAYLOAD_RETENTION_DAYS', 30) or 0) <= 0:
+        app.logger.info('Retention purge scheduler not started (retention 0)')
+        return
+    try:
+        from apscheduler.schedulers.background import BackgroundScheduler
+        from .services.retention_purge import run_retention_cycle
+
+        interval = max(
+            int(app.config.get('RETENTION_PURGE_INTERVAL_SECONDS', 3600)), 60)
+        scheduler = BackgroundScheduler()
+        scheduler.add_job(
+            run_retention_cycle,
+            'interval',
+            seconds=interval,
+            args=[app],
+            id='retention_purge',
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        scheduler.start()
+        app.logger.info('Retention purge scheduler started (%ds interval)',
+                        interval)
+    except Exception as e:
+        app.logger.warning('Could not start retention purge scheduler: %s', e)
 
 
 def _enable_pgvector(app):

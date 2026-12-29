@@ -102,8 +102,20 @@ class Config:
     # source of truth for observation data. Default false so first
     # deploy is dark; flip after running flask delete-already-delivered
     # for the historical backlog.
+    #
+    # Superseded and ignored since #297/#299 (no local observation row is
+    # left to delete). Storage limitation of the delivery log is now
+    # CDR_DELIVERY_PAYLOAD_RETENTION_DAYS below.
     CDR_FORWARDING_DELETE_AFTER_DELIVERY = os.environ.get(
         'CDR_FORWARDING_DELETE_AFTER_DELIVERY', '').lower() in ('1', 'true', 'yes')
+    # GDPR storage limitation (DPIA B-10, ROPA R-07/R-07a). Days after
+    # delivery to cdr1 that cdr_delivery_log keeps the full FHIR payload;
+    # after that only metadata, hashes and a status stub remain. 0 disables.
+    # The retention job also deletes expired guid_resolution_cache rows.
+    CDR_DELIVERY_PAYLOAD_RETENTION_DAYS = int(
+        os.environ.get('CDR_DELIVERY_PAYLOAD_RETENTION_DAYS', '30'))
+    RETENTION_PURGE_INTERVAL_SECONDS = int(
+        os.environ.get('RETENTION_PURGE_INTERVAL_SECONDS', '3600'))
     # cdr1 expects X-Source-Service: gateway.pdhc + X-Service-Key. This
     # key MUST match cdr.pdhc/cdr_app/app/api/auth.py's
     # GATEWAY_PDHC_SERVICE_KEY config — operator copies it across.

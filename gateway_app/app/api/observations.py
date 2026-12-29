@@ -191,12 +191,13 @@ def list_observations():
 
     if not matching_srs:
         # #221 — record the read attempt even with empty result.
-        _audit_observation_read(
-            blob, org_guid, 0,
-            is_admin_bypass=is_admin_bypass,
-            justification=justification or None,
-            patient_guids=[],
-        )
+        if not _audit_observation_read(
+                blob, org_guid, 0,
+                is_admin_bypass=is_admin_bypass,
+                justification=justification or None,
+                patient_guids=[],
+        ) and is_admin_bypass:
+            return _audit_unavailable()
         return jsonify(_empty_bundle()), 200
 
     # Proxy to the analyse layer (analyse.pdhc since #540; was dashboard.pdhc #291). Analyse
@@ -269,14 +270,22 @@ def list_observations():
             'reasons': sorted(set(sparr['patients'].values())),
         }]
 
-    _audit_observation_read(
-        blob, org_guid, len(entries),
-        is_admin_bypass=is_admin_bypass,
-        justification=justification or None,
-        patient_guids=patient_guids,
-        sparr=sparr,
-    )
+    if not _audit_observation_read(
+            blob, org_guid, len(entries),
+            is_admin_bypass=is_admin_bypass,
+            justification=justification or None,
+            patient_guids=patient_guids,
+            sparr=sparr,
+    ) and is_admin_bypass:
+        # DPIA B-10: an off-scope admin read is never served unaudited.
+        return _audit_unavailable()
     return jsonify(filtered_bundle), 200
+
+
+def _audit_unavailable():
+    """503 for an admin cross-org read whose audit row could not be written
+    (DPIA B-10). Fail closed: the clinical bundle is not returned."""
+    return jsonify({'error': 'audit_unavailable'}), 503
 
 
 #: Bundle.meta.tag / warnings[].code when rows were withheld (#1047).
@@ -333,7 +342,10 @@ def _empty_bundle():
 def _audit_observation_read(blob, org_guid, count, *,
                             is_admin_bypass=False, justification=None,
                             patient_guids=None, sparr=None):
-    """Persist audit row(s) for the observations read.
+    """Persist audit row(s) for the observations read. Returns True when
+    the rows were committed, False when the write failed (rolled back).
+    The caller fails closed on False for ``observations.admin_read``
+    (DPIA B-10); a normal in-scope read keeps its previous behaviour.
 
     Audit granularity (ticket #221):
       - ``observations.read`` (normal scope) — ONE row per query.
@@ -415,3 +427,7 @@ def _audit_observation_read(blob, org_guid, count, *,
         db.session.commit()
     except Exception:
         db.session.rollback()
+        logger.exception('observations audit write failed (org=%s admin_bypass=%s)',
+                         org_guid, is_admin_bypass)
+        return False
+    return True

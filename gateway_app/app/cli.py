@@ -1,5 +1,10 @@
 """Flask CLI commands for gateway.pdhc.
 
+  flask purge-retention      GDPR retention purge (R-07/R-07a): strip
+                             payloads of delivered rows past
+                             CDR_DELIVERY_PAYLOAD_RETENTION_DAYS and
+                             delete expired guid_resolution_cache rows.
+
   flask recover-failed-cdr   bulk reset CdrDeliveryLog status='failed'
                              -> 'pending', attempt_count=0. For use
                              after a cdr1 outage during which the
@@ -20,6 +25,22 @@ from .services.patient_sync import ensure_cdr_patient
 def register_cli(app):
     app.cli.add_command(recover_failed_cdr)
     app.cli.add_command(backfill_cdr_patients)
+    app.cli.add_command(purge_retention)
+
+
+@click.command('purge-retention')
+def purge_retention():
+    """GDPR retention purge now (DPIA B-10, ROPA R-07/R-07a).
+
+    Strips fhir_observation_json from delivered cdr_delivery_log rows older
+    than CDR_DELIVERY_PAYLOAD_RETENTION_DAYS (metadata row kept) and deletes
+    expired guid_resolution_cache rows. Idempotent; also runs hourly.
+    """
+    from .services.retention_purge import (
+        purge_expired_delivery_payloads_and_cache)
+    result = purge_expired_delivery_payloads_and_cache()
+    click.echo(f"Purged {result['payloads']} delivered payload(s); "
+               f"deleted {result['cache']} expired guid cache row(s).")
 
 
 @click.command('backfill-cdr-patients')
