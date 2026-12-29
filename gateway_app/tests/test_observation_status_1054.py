@@ -17,7 +17,7 @@ from app.services import cdr_forwarder
 from app.services.cdr_client import CdrClient
 from app.services import observation_status as st
 from app.services.fhir_observation_builder import build_fhir_observation
-from tests.test_report_submission import _patch_all_upstreams
+from tests.test_report_submission import _patch_all_upstreams, _sr_context_with
 from tests.test_fhir_observation_builder import _row
 
 ORG = 'org-aaa'                       # the provider org of _mock_pat_ok
@@ -40,7 +40,8 @@ def _obs(value=72, tx='tx-S', recorded_at=AT, **extra):
 def _post(client, sr, obs_list):
     body = {'patient_guid': 'patient-222', 'grant_token': 'valid-grant-token',
             'status': 'in-progress', 'report_payload': {'observations': obs_list}}
-    p = _patch_all_upstreams()
+    p = _patch_all_upstreams(sr_context_mock=_sr_context_with(
+        'tx-S', 'tx-T', 'tx-S2', 'tx-new', 'tx-other', 'tx-ok'))
     with p[0], p[1], p[2], p[3]:
         return client.post(f'/api/v1/provider/report/{sr}', json=body,
                            headers={'X-Provider-Token': 'valid-token'})

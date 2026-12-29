@@ -43,6 +43,7 @@ def _mock_scope_no_scope(*args, **kwargs):
         'contract_guid': 'contract-bbb',
         'status': 'active',
         'scope_defined': False,
+        'period': None,
         'request_scope': [],
         'return_scope': {},
     }

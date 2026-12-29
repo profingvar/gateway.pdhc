@@ -125,13 +125,11 @@ class IpsClient:
     def __init__(
         self,
         token: str | None = None,
-        service_key: str | None = None,
         base_url: str | None = None,
         api_key: str | None = None,
         timeout: float = DEFAULT_TIMEOUT,
     ):
         self.token = token
-        self.service_key = service_key
         self.api_key = api_key or eps_env("API_KEY") or None
         self.base_url = (base_url or eps_env("BASE_URL")).rstrip("/")
         self.timeout = timeout
@@ -145,8 +143,6 @@ class IpsClient:
             h["Authorization"] = f"Bearer {self.token}"
         elif self.api_key:
             h["Authorization"] = f"ApiKey {self.api_key}"
-        if self.service_key:
-            h["X-Service-Key"] = self.service_key  # harmless; ignored by ips
         return h
 
     def fetch_active_blocks(self, patient_guid: str) -> list[Block]:
@@ -247,7 +243,6 @@ def patient_listed_at_unit(patient_guid: str, care_unit_guid: str, *,
         raise EpsUnavailable("not_configured", "EPS_BASE_URL / IPS_BASE_URL is not set")
     url = f"{client.base_url}/api/v1/patients/{patient_guid}/clinics"
     headers = client._headers()
-    headers.pop("X-Service-Key", None)   # eps ignores it; do not spread it
     try:
         r = requests.get(url, headers=headers, timeout=client.timeout)
     except requests.RequestException as e:
@@ -358,13 +353,12 @@ def get_active_blocks(
 
 
 def _default_client() -> IpsClient:
-    """Gateway is a service — it talks to ips with its service key, not
+    """Gateway is a service — it talks to eps with its own eps ApiKey, not
     the caller's bearer (callers are dashboards / federated consumers
     whose SSO blob would have its own org scope, which we deliberately
     don't want filtering the block list — the block list is patient-
-    scoped, not caller-scoped)."""
+    scoped, not caller-scoped). No other service's key is sent to eps."""
     return IpsClient(
-        service_key=current_app.config.get("GATEWAY_PDHC_SERVICE_KEY") or None,
         base_url=eps_setting("BASE_URL") or None,
         api_key=eps_setting("API_KEY") or None,
     )

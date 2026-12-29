@@ -5,7 +5,7 @@ from . import web_bp
 from .auth import require_login, require_analyst, require_admin
 from ..models import AuditLog, ServiceRequestStatus
 from ..models.guid_resolution_cache import GuidResolutionCache
-from ..services.sso_service import get_access_blob, is_admin
+from ..services.sso_service import get_access_blob, is_admin, scope_org_guids
 from ..extensions import db
 
 logger = logging.getLogger(__name__)
@@ -29,8 +29,10 @@ def requests_list():
     # Check for newly expired requests on each page load
     RequestCompletionService.check_expirations()
 
+    blob = get_access_blob()
     pagination = RequestCompletionService.get_all(
         status_filter=status_filter, page=page,
+        org_guids=None if is_admin(blob) else scope_org_guids(blob),
     )
 
     return render_template(

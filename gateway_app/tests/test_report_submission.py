@@ -100,6 +100,18 @@ def _mock_sr_context(*args, **kwargs):
     return resp
 
 
+def _sr_context_with(*extra_tx):
+    """The SR context plus transactions cloned from tx-001 (concept-001), for
+    tests that need several distinct transaction guids."""
+    def _mock(*args, **kwargs):
+        resp = _mock_sr_context(*args, **kwargs)
+        data = resp.json.return_value
+        data['transactions'] += [
+            {**data['transactions'][0], 'transaction_guid': t} for t in extra_tx]
+        return resp
+    return _mock
+
+
 def _mock_scope_ok(*args, **kwargs):
     resp = MagicMock()
     resp.status_code = 200
@@ -107,6 +119,7 @@ def _mock_scope_ok(*args, **kwargs):
         'contract_guid': 'contract-bbb',
         'status': 'active',
         'scope_defined': True,
+        'period': None,
         'request_scope': [],
         'return_scope': {
             'obligatory_return': ['concept-001'],
@@ -123,6 +136,7 @@ def _mock_scope_no_scope(*args, **kwargs):
         'contract_guid': 'contract-bbb',
         'status': 'active',
         'scope_defined': False,
+        'period': None,
         'request_scope': [],
         'return_scope': {},
     }
@@ -136,6 +150,7 @@ def _mock_scope_revoked(*args, **kwargs):
         'contract_guid': 'contract-bbb',
         'status': 'revoked',
         'scope_defined': True,
+        'period': None,
         'request_scope': [],
         'return_scope': {},
     }
@@ -277,7 +292,8 @@ class TestPerObservationIdempotency:
         }
 
     def test_repost_same_obs_then_add_new_one_stores_only_the_new(self, client, app, db):
-        patches = _patch_all_upstreams()
+        patches = _patch_all_upstreams(sr_context_mock=_sr_context_with(
+            'tx-A', 'tx-X', 'tx-Y', 'tx-Z', 'tx-ssot-1'))
         sr = 'sr-idem-per-obs-1'
         first = self._body([self._obs('tx-A', 80, '2026-05-28T10:00:00Z')])
         # second batch: same first obs (same patient/tx/recorded_at) PLUS a new one
@@ -303,7 +319,8 @@ class TestPerObservationIdempotency:
     def test_full_dupe_at_obs_level_returns_duplicate_ignored(self, client, app, db):
         # batch fast-path catches this too, but the per-obs path is the
         # backstop if payload_hash differs by some non-meaningful field.
-        patches = _patch_all_upstreams()
+        patches = _patch_all_upstreams(sr_context_mock=_sr_context_with(
+            'tx-A', 'tx-X', 'tx-Y', 'tx-Z', 'tx-ssot-1'))
         sr = 'sr-idem-per-obs-2'
         body = self._body([self._obs('tx-X', 7, '2026-05-28T12:00:00Z')])
         with patches[0], patches[1], patches[2], patches[3]:
@@ -314,7 +331,8 @@ class TestPerObservationIdempotency:
         assert r2.get_json()['action'] == 'duplicate_ignored'
 
     def test_intra_batch_duplicates_collapsed(self, client, app, db):
-        patches = _patch_all_upstreams()
+        patches = _patch_all_upstreams(sr_context_mock=_sr_context_with(
+            'tx-A', 'tx-X', 'tx-Y', 'tx-Z', 'tx-ssot-1'))
         sr = 'sr-idem-per-obs-3'
         body = self._body([
             self._obs('tx-Y', 1, '2026-05-28T13:00:00Z'),
@@ -334,7 +352,8 @@ class TestPerObservationIdempotency:
         # Without recorded_at the dedup_key is NULL — fall back to
         # legacy behaviour: both copies stored, batch fast-path can still
         # catch a literal-identical re-POST.
-        patches = _patch_all_upstreams()
+        patches = _patch_all_upstreams(sr_context_mock=_sr_context_with(
+            'tx-A', 'tx-X', 'tx-Y', 'tx-Z', 'tx-ssot-1'))
         sr = 'sr-idem-per-obs-4'
         body = self._body([
             {'transaction_guid': 'tx-Z', 'concept_guid': 'concept-001',
@@ -771,7 +790,8 @@ class TestDedupAfterInboundDeleted:
         from app.models import CdrDeliveryLog
         sr = 'sr-ssot-batch-1'
         body = self._body()
-        patches = _patch_all_upstreams()
+        patches = _patch_all_upstreams(sr_context_mock=_sr_context_with(
+            'tx-A', 'tx-X', 'tx-Y', 'tx-Z', 'tx-ssot-1'))
 
         with patches[0], patches[1], patches[2], patches[3]:
             r1 = client.post(f'/api/v1/provider/report/{sr}', json=body,
@@ -800,7 +820,8 @@ class TestDedupAfterInboundDeleted:
         # different batch payload still gets caught.
         sr = 'sr-ssot-perobs-1'
         body = self._body()
-        patches = _patch_all_upstreams()
+        patches = _patch_all_upstreams(sr_context_mock=_sr_context_with(
+            'tx-A', 'tx-X', 'tx-Y', 'tx-Z', 'tx-ssot-1'))
 
         with patches[0], patches[1], patches[2], patches[3]:
             r1 = client.post(f'/api/v1/provider/report/{sr}', json=body,

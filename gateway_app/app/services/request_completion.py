@@ -142,13 +142,20 @@ class RequestCompletionService:
         return count
 
     @staticmethod
-    def get_all(status_filter=None, page=1, per_page=50):
-        """Get paginated list of tracked service requests."""
+    def get_all(status_filter=None, page=1, per_page=50, org_guids=None):
+        """Get paginated list of tracked service requests.
+
+        org_guids: None = no restriction (SU admin); otherwise only requests
+        whose provider organisation is listed (empty list = none).
+        """
         query = ServiceRequestStatus.query.order_by(
             ServiceRequestStatus.last_received_at.desc(),
         )
         if status_filter:
             query = query.filter(ServiceRequestStatus.status == status_filter)
+        if org_guids is not None:
+            query = query.filter(
+                ServiceRequestStatus.provider_org_guid.in_(org_guids))
         return query.paginate(page=page, per_page=per_page, error_out=False)
 
 

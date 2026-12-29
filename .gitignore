@@ -26,3 +26,8 @@ gunicorn.pid
 # Editor
 .vscode/
 .idea/
+
+# Editor/operator backup copies
+*.pre*
+*.bak*
+.env.bak*

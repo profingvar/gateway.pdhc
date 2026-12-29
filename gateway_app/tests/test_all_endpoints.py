@@ -113,6 +113,7 @@ class TestProviderReportEndpoint:
             return FakeResponse(200, {
                 'contract_guid': 'con-test', 'status': 'active',
                 'scope_defined': False, 'request_scope': [], 'return_scope': {},
+                'period': None,
             })
 
         with patch('app.services.pat_validation.http_requests.post', side_effect=_route_post), \

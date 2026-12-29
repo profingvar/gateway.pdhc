@@ -238,6 +238,7 @@ class TestReportTriggersTracking:
             return FakeResp(200, {
                 'contract_guid': 'con-track-001', 'status': 'active',
                 'scope_defined': False, 'request_scope': [], 'return_scope': {},
+                'period': None,
             })
 
         with patch('app.services.pat_validation.http_requests.post', side_effect=_route_post), \

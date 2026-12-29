@@ -15,3 +15,6 @@ logs/
 *.bak
 *.bak.*
 tests/
+**/*.pre*
+**/*.bak*
+**/.env.bak*

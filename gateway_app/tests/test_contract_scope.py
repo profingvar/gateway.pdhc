@@ -13,6 +13,7 @@ def _mock_scope_response(status_code=200, status='active', scope_defined=True,
             'contract_guid': 'contract-aaa',
             'status': status,
             'scope_defined': scope_defined,
+            'period': None,
             'request_scope': request_scope or [],
             'return_scope': return_scope or {},
         }
@@ -38,7 +39,7 @@ class TestFetchScope:
 
     def test_non_json_200_is_unavailable_not_500(self, app):
         """A 200 with a non-JSON body (proxy mis-route → HTML page) must NOT
-        raise — it fails safe to 'unavailable' so the caller can fail-open."""
+        raise — it fails safe to 'unavailable', which the caller refuses."""
         bad = MagicMock()
         bad.status_code = 200
         bad.headers = {'content-type': 'text/html'}

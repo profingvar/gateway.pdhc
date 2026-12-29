@@ -17,7 +17,7 @@ Runs as the `gateway_pdhc_app` container alongside `gateway_pdhc_db`
 After pushing a change to `main`, deploy with:
 
 ```bash
-ssh miserver@192.168.1.154 'cd /usr/local/www/gateway.pdhc.se && \
+ssh miserver@<server-host> 'cd /usr/local/www/gateway.pdhc.se && \
   git pull && \
   cd gateway_app && \
   docker-compose up -d --build app && \

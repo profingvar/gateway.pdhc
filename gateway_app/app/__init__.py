@@ -1,6 +1,12 @@
+import os
+
 from flask import Flask
+from werkzeug.middleware.proxy_fix import ProxyFix
 from .extensions import db, migrate
 from config import Config
+
+# The code default and the .env.example placeholder: both are public.
+_PUBLIC_SECRET_KEYS = ('', 'change-me', 'change-me-strong-random')
 
 
 def create_app(config_class=Config):
@@ -10,6 +16,9 @@ def create_app(config_class=Config):
         template_folder='../templates',
     )
     app.config.from_object(config_class)
+    _require_secret_key(app)
+    # One reverse proxy (nginx) in front: trust its client address and scheme.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
 
     db.init_app(app)
     migrate.init_app(app, db)
@@ -80,6 +89,17 @@ def create_app(config_class=Config):
     _start_cdr_forwarder_scheduler(app)
 
     return app
+
+
+def _require_secret_key(app):
+    """Refuse to start on a publicly known session-signing key."""
+    if app.config.get('TESTING') or app.debug \
+            or os.environ.get('FLASK_ENV') == 'development':
+        return
+    if (app.config.get('SECRET_KEY') or '') in _PUBLIC_SECRET_KEYS:
+        raise RuntimeError(
+            'FLASK_SECRET_KEY is unset or a public placeholder. Set a random '
+            'value, or FLASK_ENV=development for local work.')
 
 
 def _register_cli(app):

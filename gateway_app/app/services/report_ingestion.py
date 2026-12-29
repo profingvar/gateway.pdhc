@@ -198,6 +198,22 @@ class ReportIngestionService:
                 code='CONTRACT_MISMATCH', status_code=403,
             )
 
+        # ── Contract must be in force (all payload kinds) ───────────
+        # Before anything is written, and before the QuestionnaireResponse
+        # branch. Fail closed (INV-04): a state that cannot be read is not
+        # an active contract. 503 is retryable; nothing has been stored.
+        scope_result = ContractScopeService.fetch_scope(contract_guid)
+        if not scope_result.valid:
+            _audit_rejection(service_request_guid, patient_guid,
+                             provider_org_guid, contract_guid,
+                             scope_result.error_code, scope_result.error)
+            raise APIError(
+                scope_result.error,
+                code=scope_result.error_code,
+                status_code=(503 if scope_result.error_code == 'SERVICE_UNAVAILABLE'
+                             else 403),
+            )
+
         # ── Ensure patient demographics in cdr1 (fail-soft, idempotent) ─
         # The delivery is now fully validated (SR + patient + grant + contract
         # all matched — the request-GUID round-trip is the trust anchor). The
@@ -347,8 +363,7 @@ class ReportIngestionService:
         # be completed without its obligatory returns), and the degenerate
         # case where every observation is out of scope (nothing to accept).
         rejected_out_of_scope = list(rejected_out_of_scale)
-        scope_result = ContractScopeService.fetch_scope(contract_guid)
-        if scope_result.valid and scope_result.scope_defined and observations:
+        if scope_result.scope_defined and observations:
             permitted = scope_result.all_permitted_guids
             kept = []
             for idx, obs in enumerate(observations):
@@ -399,16 +414,6 @@ class ReportIngestionService:
                     status_code=403,
                     details=rejected_out_of_scope,
                 )
-        elif not scope_result.valid and scope_result.error_code == 'CONTRACT_INACTIVE':
-            _audit_rejection(service_request_guid, patient_guid,
-                             provider_org_guid, contract_guid,
-                             'CONTRACT_INACTIVE', scope_result.error)
-            raise APIError(
-                scope_result.error,
-                code='CONTRACT_INACTIVE',
-                status_code=403,
-            )
-        # If scope service unavailable or no scope defined: proceed (fail-open for availability)
 
         # ── Step 8: Idempotency check ──────────────────────────────
         # Dedup now reads CdrDeliveryLog (phase 1 of the SSOT cutover;
@@ -674,44 +679,50 @@ def enrich_from_transaction_map(obs_list, txn_map):
         for t in txn_map.values()
         if t.get('concept_guid')
     }
-    if txn_map:
-        for obs in obs_list:
-            txn_guid = obs.get('transaction_guid')
-            txn = txn_map.get(txn_guid) if txn_guid else None
-            # Fallback: provider sent concept_guid as transaction_guid
-            if txn is None and txn_guid:
-                txn = concept_map.get(txn_guid)
-                if txn:
-                    obs['transaction_guid'] = txn['transaction_guid']
-            if txn is None and single_txn is not None:
-                txn = single_txn
+    for obs in obs_list:
+        if not isinstance(obs, dict):
+            continue  # the validator refuses it
+        txn_guid = obs.get('transaction_guid')
+        txn = txn_map.get(txn_guid) if txn_guid else None
+        # Fallback: provider sent concept_guid as transaction_guid
+        if txn is None and txn_guid:
+            txn = concept_map.get(txn_guid)
+            if txn:
                 obs['transaction_guid'] = txn['transaction_guid']
-            if txn is not None:
-                measurement_concept = (
-                    txn.get('goal_concept_guid')
-                    or txn.get('concept_guid', '')
-                )
-                measurement_name = (
-                    txn.get('goal_concept_name')
-                    if txn.get('goal_concept_guid')
-                    else txn.get('concept_name', '')
-                ) or ''
-                obs['concept_guid'] = measurement_concept
-                obs['concept_name'] = measurement_name
-                obs['response_type'] = (
-                    txn.get('response_type') or obs.get('response_type')
-                )
-                obs['unit'] = txn.get('unit') or obs.get('unit', '')
-                obs['unit_display'] = txn.get('unit_display') or obs.get('unit_display', '')
-                obs['range_min'] = txn.get('range_min')
-                obs['range_max'] = txn.get('range_max')
-                # The concept's SCALE (2026-11-19), from request.pdhc.
-                obs['scale_min'] = txn.get('scale_min')
-                obs['scale_max'] = txn.get('scale_max')
-                obs['requirement_type'] = txn.get('requirement_type', '')
-                # Preserve the procedure concept for audit —
-                # we stored over obs['concept_guid'] above.
-                obs['procedure_concept_guid'] = txn.get('concept_guid')
+        if txn is None and single_txn is not None:
+            txn = single_txn
+            obs['transaction_guid'] = txn['transaction_guid']
+        if txn is not None:
+            measurement_concept = (
+                txn.get('goal_concept_guid')
+                or txn.get('concept_guid', '')
+            )
+            measurement_name = (
+                txn.get('goal_concept_name')
+                if txn.get('goal_concept_guid')
+                else txn.get('concept_name', '')
+            ) or ''
+            obs['concept_guid'] = measurement_concept
+            obs['concept_name'] = measurement_name
+            obs['response_type'] = (
+                txn.get('response_type') or obs.get('response_type')
+            )
+            obs['unit'] = txn.get('unit') or obs.get('unit', '')
+            obs['unit_display'] = txn.get('unit_display') or obs.get('unit_display', '')
+            obs['range_min'] = txn.get('range_min')
+            obs['range_max'] = txn.get('range_max')
+            # The concept's SCALE (2026-11-19), from request.pdhc.
+            obs['scale_min'] = txn.get('scale_min')
+            obs['scale_max'] = txn.get('scale_max')
+            obs['requirement_type'] = txn.get('requirement_type', '')
+            # Preserve the procedure concept for audit —
+            # we stored over obs['concept_guid'] above.
+            obs['procedure_concept_guid'] = txn.get('concept_guid')
+        else:
+            # The client is never the authority on the concept.
+            for key in ('concept_guid', 'concept_name',
+                        'procedure_concept_guid'):
+                obs.pop(key, None)
 
 
 def split_out_of_scale(observations):

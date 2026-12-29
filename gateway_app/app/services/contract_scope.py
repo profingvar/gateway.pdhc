@@ -4,13 +4,14 @@ Fetches contract scope from contract.pdhc internal API and validates
 that observation concept_guids fall within the contract's return_scope.
 
 Scope rules:
-- Contract revoked/terminated/cancelled → reject all
+- Contract not in force (see DEAD_STATUSES, or period.end passed) → reject all
+- Contract state cannot be read → reject all (fail closed, INV-04)
 - scope_defined=false → all concepts permitted (backward compatible)
 - Each observation concept must appear in return_scope (obligatory or optional)
 - On status=completed: all obligatory_return concepts must be present
 """
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
 
 import requests as http_requests
 from flask import current_app
@@ -22,7 +23,10 @@ from .sso_service import outbound_session_headers
 logger = logging.getLogger(__name__)
 
 # Statuses that mean the contract is no longer valid for submissions
-DEAD_STATUSES = frozenset({'revoked', 'terminated', 'cancelled'})
+DEAD_STATUSES = frozenset({
+    'revoked', 'terminated', 'cancelled',
+    'negotiable', 'disputed', 'rejected', 'entered-in-error',
+})
 
 
 class ContractScopeResult:
@@ -91,19 +95,23 @@ class ContractScopeService:
                 error_code='MISSING_CONTRACT',
             )
 
-        # Check cache
+        # Check cache. A row without 'period' (written by fetch_parties)
+        # cannot answer whether the contract has ended, so it is a miss.
         cached = _get_cached(contract_guid)
-        if cached is not None:
+        if cached is not None and 'period' in cached:
             return _build_result(cached)
 
         # Fetch from contract.pdhc
         data = _fetch_upstream(contract_guid)
+        if data is not None and 'period' not in data:
+            # The /scope answer carries no period: read it off the resource.
+            contract = _get_json(f'/fhir/Contract/{contract_guid}', contract_guid)
+            if contract is None or contract.get('resourceType') != 'Contract':
+                data = None
+            else:
+                data = {**data, 'period': contract.get('period')}
         if data is None:
-            return ContractScopeResult(
-                valid=False,
-                error='Contract scope service unavailable',
-                error_code='SERVICE_UNAVAILABLE',
-            )
+            return _unavailable()
 
         # Cache result
         _set_cache(contract_guid, data)
@@ -201,7 +209,9 @@ class ContractScopeService:
 
 def _build_result(data):
     """Build ContractScopeResult from cached/fetched data."""
-    status = data.get('status', '')
+    status = data.get('status')
+    if not isinstance(status, str) or status in ('', 'unknown'):
+        return _unavailable()
     if status in DEAD_STATUSES:
         return ContractScopeResult(
             valid=False,
@@ -209,12 +219,47 @@ def _build_result(data):
             error_code='CONTRACT_INACTIVE',
         )
 
+    period = data.get('period') or {}
+    if not isinstance(period, dict):
+        return _unavailable()
+    if period.get('end'):
+        end = _parse_period_end(period['end'])
+        if end is None:
+            return _unavailable()
+        if datetime.now(timezone.utc) > end:
+            return ContractScopeResult(
+                valid=False,
+                error='Contract period has ended',
+                error_code='CONTRACT_INACTIVE',
+            )
+
     return ContractScopeResult(
         valid=True,
         scope_defined=data.get('scope_defined', False),
         request_scope=data.get('request_scope', []),
         return_scope=data.get('return_scope', {}),
     )
+
+
+def _unavailable():
+    return ContractScopeResult(
+        valid=False,
+        error='Contract scope service unavailable',
+        error_code='SERVICE_UNAVAILABLE',
+    )
+
+
+def _parse_period_end(raw):
+    """Contract.period.end as an aware datetime, or None if unreadable.
+    A date without a time includes that whole day; no offset means UTC."""
+    try:
+        if len(raw) == 10:
+            end = datetime.combine(datetime.fromisoformat(raw).date(), time.max)
+        else:
+            end = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return end if end.tzinfo else end.replace(tzinfo=timezone.utc)
 
 
 def _get_cached(contract_guid):
@@ -271,6 +316,11 @@ def _fetch_upstream(contract_guid):
     internal route), so ``fetch_parties`` degrades to the empty default until
     contract.pdhc adds ``parties`` to the public endpoint — tracked separately.
     """
+    return _get_json(f'/fhir/Contract/{contract_guid}/scope', contract_guid)
+
+
+def _get_json(path, contract_guid):
+    """GET a JSON object from contract.pdhc, or None on any failure."""
     base_url = current_app.config.get('CONTRACT_SERVICE_URL', '')
     if not base_url:
         logger.error('CONTRACT_SERVICE_URL not configured')
@@ -278,13 +328,13 @@ def _fetch_upstream(contract_guid):
 
     try:
         resp = http_requests.get(
-            f'{base_url}/fhir/Contract/{contract_guid}/scope',
+            f'{base_url}{path}',
             headers={'Accept': 'application/json',
                      **outbound_session_headers()},  # X2 #408
             timeout=10,
         )
     except http_requests.RequestException as e:
-        logger.error('Contract scope fetch failed: %s', e)
+        logger.error('Contract fetch failed: %s', e)
         return None
 
     if resp.status_code == 404:
@@ -296,9 +346,9 @@ def _fetch_upstream(contract_guid):
         return None
 
     # Guard against a non-JSON 200 (e.g. an HTML page from a proxy
-    # mis-route) — never let it 500 the caller; fail-safe to "unavailable".
+    # mis-route) — never let it 500 the caller; report it as "unavailable".
     try:
-        return resp.json()
+        data = resp.json()
     except ValueError:
         logger.error(
             'Contract scope returned non-JSON (%s) for %s — check the reverse-'
@@ -306,3 +356,4 @@ def _fetch_upstream(contract_guid):
             resp.headers.get('content-type'), contract_guid,
         )
         return None
+    return data if isinstance(data, dict) else None

@@ -165,8 +165,9 @@ class World:
             if self.patient_org:
                 ctx['patient_org_guid'] = self.patient_org
             return self._resp(200, ctx)
-        if 'mock-contract-service' in url:      # no scope defined
-            return self._resp(404, {})
+        if 'mock-contract-service' in url:      # in force, no scope defined
+            return self._resp(200, {'resourceType': 'Contract', 'status': 'executed',
+                                    'scope_defined': False, 'period': None})
         raise AssertionError(f'unexpected GET {url}')
 
 

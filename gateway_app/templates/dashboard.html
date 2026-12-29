@@ -8,7 +8,7 @@
   <p>Observation ingestion gateway. Receives and validates data from provider organisations.</p>
   <table>
     <thead>
-      <tr><th>Component</th><th>Status</th></tr>
+      <tr><th scope="col">Component</th><th scope="col">Status</th></tr>
     </thead>
     <tbody>
       <tr><td>API Endpoints</td><td><span class="badge badge-success">Phase 1 — complete</span></td></tr>
@@ -25,32 +25,32 @@
 
 <div class="dash-grid mt-2">
   <a href="{{ url_for('web.requests_list') }}" class="dash-card">
-    <i data-lucide="clipboard-check"></i>
+    <i data-lucide="clipboard-check" aria-hidden="true"></i>
     <h2>Requests</h2>
     <p>Track service request completion, delivery progress and grant expiry.</p>
   </a>
   <a href="{{ url_for('web.pat_activity') }}" class="dash-card">
-    <i data-lucide="key-round"></i>
+    <i data-lucide="key-round" aria-hidden="true"></i>
     <h2>PATs</h2>
     <p>Provider Access Token validation activity per organisation.</p>
   </a>
   <a href="{{ url_for('web.audit_log') }}" class="dash-card">
-    <i data-lucide="scroll-text"></i>
+    <i data-lucide="scroll-text" aria-hidden="true"></i>
     <h2>Audit Log</h2>
     <p>GDPR event trail — all gateway activity with actor and patient GUIDs.</p>
   </a>
   <a href="{{ url_for('web.grant_status') }}" class="dash-card">
-    <i data-lucide="shield-check"></i>
+    <i data-lucide="shield-check" aria-hidden="true"></i>
     <h2>Grant Status</h2>
     <p>DataExchangeGrant validity — active, expiring, and expired grants.</p>
   </a>
   <a href="{{ url_for('web.cache_management') }}" class="dash-card">
-    <i data-lucide="database"></i>
+    <i data-lucide="database" aria-hidden="true"></i>
     <h2>Cache</h2>
     <p>GUID resolution cache — inspect entries, flush stale data.</p>
   </a>
   <a href="{{ url_for('web.health_report') }}" class="dash-card">
-    <i data-lucide="heart-pulse"></i>
+    <i data-lucide="heart-pulse" aria-hidden="true"></i>
     <h2>Health Report</h2>
     <p>Upstream service connectivity, latency probes, and recent errors.</p>
   </a>

@@ -30,7 +30,7 @@
       {% endif %}
       <li><a href="{{ url_for('web.docs_index') }}" {% if request.endpoint in ('web.docs_index',) %}class="active"{% endif %}>Docs</a></li>
       <li class="nav-separator"></li>
-      <li><span style="opacity:0.7;font-size:11px;">{{ current_user.get('display_name', current_user.get('email', '')) }}</span></li>
+      <li><span style="opacity:0.85;font-size:0.85em;">{{ current_user.get('display_name', current_user.get('email', '')) }}</span></li>
       <li><a href="{{ url_for('auth.logout') }}">Logout</a></li>
       {% else %}
       <li><a href="{{ url_for('auth.login') }}">Login</a></li>

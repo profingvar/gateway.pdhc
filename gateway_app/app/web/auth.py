@@ -56,6 +56,16 @@ def require_admin(f):
     return decorated
 
 
+def _safe_next(target):
+    """``target`` if it is a path on this site, else the dashboard.
+    Backslashes and control characters are refused because browsers rewrite
+    them into ``//host``."""
+    if (target and target.startswith('/') and not target.startswith('//')
+            and '\\' not in target and all(c >= ' ' for c in target)):
+        return target
+    return url_for('web.dashboard')
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -65,7 +75,7 @@ def login():
     if current_app.config.get('AUTH_DISABLED'):
         return redirect(url_for('web.dashboard'))
 
-    next_url = request.args.get('next', url_for('web.dashboard'))
+    next_url = _safe_next(request.args.get('next'))
     state = str(uuid.uuid4())
     session['sso_state'] = state
     session['sso_next'] = next_url
@@ -82,7 +92,7 @@ def callback():
         return redirect(url_for('auth.login'))
 
     expected_state = session.pop('sso_state', None)
-    if state != expected_state:
+    if not state or not expected_state or state != expected_state:
         flash('Invalid state — please try again.', 'danger')
         return redirect(url_for('auth.login'))
 
@@ -101,7 +111,7 @@ def callback():
     session['role'] = role
     session.permanent = True
 
-    next_url = session.pop('sso_next', url_for('web.dashboard'))
+    next_url = _safe_next(session.pop('sso_next', None))
     return redirect(next_url)
 
 
