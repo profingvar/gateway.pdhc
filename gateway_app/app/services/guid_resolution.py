@@ -241,7 +241,10 @@ def _find_transaction_in_snapshot(snapshot, transaction_guid, careplan_guid=''):
             import hashlib
             import uuid as uuid_mod
             combined = '|'.join(str(p) for p in [careplan_guid, action_id, 'txn', idx] if p)
-            det_guid = str(uuid_mod.UUID(hashlib.md5(combined.encode()).hexdigest()))
+            # MD5 here is a deterministic ID derivation that must match request.pdhc's
+            # parse_service formula; it is not used for security (T-0004, PDHC-MDR-02 s5).
+            det_guid = str(uuid_mod.UUID(
+                hashlib.md5(combined.encode(), usedforsecurity=False).hexdigest()))
             if det_guid == transaction_guid:
                 return _extract_action_context(action)
 
