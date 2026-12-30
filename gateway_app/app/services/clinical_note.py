@@ -39,7 +39,8 @@ CONCEPT_GUID = '00000000-0000-4000-8000-00000000c101'
 CONCEPT_NAME = 'Clinical Note'
 CONCEPT_SYSTEM = 'https://plan.pdhc.se/concepts'
 LOINC_SYSTEM = 'http://loinc.org'
-LOINC_CODE = '11488-4'
+LOINC_CODE = '34109-9'
+LOINC_DISPLAY = 'Note'
 CATEGORY = ('clinical-note', 'Clinical Note')
 
 TEXT_MAX = 1024
@@ -60,6 +61,14 @@ _UUID = re.compile(r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
 
 def is_note(concept_guid) -> bool:
     return isinstance(concept_guid, str) and concept_guid.lower() == CONCEPT_GUID
+
+
+def permitted_by(scope) -> bool:
+    """True only when the contract's return_scope names the concept. A missing
+    or undefined scope permits other concepts, never a note (Martin's rule:
+    report-back of notes must be explicitly allowed in the contract)."""
+    return scope is not None and CONCEPT_GUID in {
+        c.lower() for c in scope.all_permitted_guids}
 
 
 # ── the limits ──────────────────────────────────────────────────────────
@@ -239,9 +248,7 @@ def submit_provider(body):
         raise refuse(scope.error, scope.error_code,
                      503 if scope.error_code == 'SERVICE_UNAVAILABLE' else 403,
                      contract_guid=contract_guid)
-    # Fail closed. Unlike a scheduled report, a contract that defines NO scope
-    # does not permit a spontaneous note: it must name the concept.
-    if CONCEPT_GUID not in {c.lower() for c in scope.all_permitted_guids}:
+    if not permitted_by(scope):
         raise refuse('Clinical Note is not in the contract return scope',
                      'SCOPE_VIOLATION', 403, contract_guid=contract_guid,
                      concept_guid=CONCEPT_GUID)

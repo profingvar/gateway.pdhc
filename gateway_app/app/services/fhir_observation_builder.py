@@ -195,7 +195,7 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
             {'system': _note.CONCEPT_SYSTEM, 'code': _note.CONCEPT_GUID,
              'display': name},
             {'system': _note.LOINC_SYSTEM, 'code': _note.LOINC_CODE,
-             'display': name},
+             'display': _note.LOINC_DISPLAY},
         ]
 
     # #1054: the provider's own result id, namespaced per provider org.

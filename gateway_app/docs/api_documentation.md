@@ -246,6 +246,19 @@ Anything else is `422 VALIDATION_ERROR`. Every note belongs to a CarePlan.
 may be sent beside it, but a header set in the plan wins. The CarePlan is taken
 from the ServiceRequest, and a ServiceRequest without one is a 422.
 
+**The contract must name the concept** in `return_scope` on every provider
+route. A contract with no scope permits other concepts, but not a note.
+- Report with `observations`: the note is refused, the rest is stored. The
+  answer is 202 with `action: "partial"` and the note in
+  `observations_rejected` with code `SCOPE_VIOLATION`. If nothing is left, the
+  answer is 403 `SCOPE_VIOLATION`. The same report sent again repeats the
+  refusal, or stores the note if the contract now names the concept.
+- Report with a `QuestionnaireResponse`: the whole report is refused with 403
+  `SCOPE_VIOLATION` and nothing is stored.
+
+The patient routes have no provider contract, so this does not apply there.
+In FHIR the note is also coded LOINC `34109-9` ("Note").
+
 **Spontaneous, provider** (PAT with `write` scope):
 ```
 POST /api/v1/provider/clinical-note
@@ -257,8 +270,6 @@ POST /api/v1/provider/clinical-note
 ```
 `service_request_guid` + `grant_token` are a grant you already hold for this
 patient; `care_plan_guid` must be the CarePlan that ServiceRequest is based on.
-The contract's `return_scope` must name the concept. A contract with no scope
-does not permit a spontaneous note.
 Errors: 404 `SR_NOT_FOUND`; 403 `SCOPE_VIOLATION`, `CARE_PLAN_MISMATCH`,
 `PATIENT_MISMATCH`, `CONTRACT_MISMATCH`, `CONTRACT_INACTIVE`, `GRANT_*`; 503
 `SERVICE_UNAVAILABLE`.

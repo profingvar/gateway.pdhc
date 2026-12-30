@@ -172,8 +172,8 @@ def assert_canonical(resource, origin, header='Clinical Note', text=SECRET_TEXT)
         'code': 'clinical-note', 'display': 'Clinical Note'}]}]
     codings = resource['code']['coding']
     assert codings[0]['system'] == 'urn:pdhc:concept' and codings[0]['code'] == NOTE
-    assert {'system': 'http://loinc.org', 'code': '11488-4',
-            'display': 'Clinical Note'} in codings
+    assert {'system': 'http://loinc.org', 'code': '34109-9',
+            'display': 'Note'} in codings
     assert {'system': 'https://plan.pdhc.se/concepts', 'code': NOTE,
             'display': 'Clinical Note'} in codings
     assert resource['code']['text'] == 'Clinical Note'
@@ -314,12 +314,96 @@ def test_a_scheduled_note_without_a_care_plan_is_422(client, world, send):
     assert CdrDeliveryLog.query.count() == 0
 
 
+UNNAMED = [(True, [OTHER_CONCEPT]), (True, []), (False, [])]
+
+
 @pytest.mark.parametrize('send', [scheduled, scheduled_qr])
-def test_a_scheduled_note_outside_the_scope_is_403(client, world, send):
-    world.permitted = [OTHER_CONCEPT]
+@pytest.mark.parametrize('scope_defined,permitted', UNNAMED)
+def test_a_scheduled_note_the_contract_does_not_name_is_403(
+        client, world, send, scope_defined, permitted):
+    world.scope_defined, world.permitted = scope_defined, permitted
     r = send(client)
     assert r.status_code == 403 and r.get_json()['code'] == 'SCOPE_VIOLATION'
+    assert r.get_json()['details'][0]['concept_guid'] == NOTE
     assert CdrDeliveryLog.query.count() == 0
+    assert AuditLog.query.filter_by(event_type='report.rejected').count() == 1
+
+
+def test_a_missing_scope_result_permits_no_note():
+    assert clinical_note.permitted_by(None) is False
+
+
+def mixed(client, **over):
+    return client.post(f'/api/v1/provider/report/{SR}', headers=PROVIDER, json={
+        'patient_guid': PATIENT, 'grant_token': 'grant', 'status': 'in-progress',
+        'report_payload': {'observations': [
+            {'transaction_guid': TX2, 'value': 72},
+            {'transaction_guid': TX, 'value': SECRET_TEXT, **over}]}})
+
+
+@pytest.mark.parametrize('scope_defined,permitted', [
+    (True, [OTHER_CONCEPT]), (False, [])])
+def test_a_mixed_report_keeps_the_rest_and_names_the_refused_note(
+        client, world, scope_defined, permitted):
+    world.scope_defined, world.permitted = scope_defined, permitted
+    first, again = mixed(client), mixed(client)
+    assert first.status_code == again.status_code == 202
+    assert first.get_json()['action'] == 'partial'
+    assert first.get_json()['observations_stored'] == 1
+    assert again.get_json()['action'] == 'duplicate_ignored'
+    for r in (first, again):
+        (refused,) = r.get_json()['observations_rejected']
+        assert (refused['code'], refused['observation_index'],
+                refused['concept_guid']) == ('SCOPE_VIOLATION', 1, NOTE)
+    assert CdrDeliveryLog.query.one().concept_guid == OTHER_CONCEPT
+
+
+def test_a_resend_after_the_contract_allows_notes_stores_only_the_note(
+        client, world, db):
+    from app.models import GuidResolutionCache
+    world.scope_defined, world.permitted = False, []
+    mixed(client)
+    world.permitted = [NOTE]
+    GuidResolutionCache.query.filter_by(source_type='contract_scope').delete()
+    db.session.commit()
+    r = mixed(client).get_json()
+    assert (r['action'], r['observations_stored']) == ('partial', 1)
+    assert r['observations_ignored'][0]['observation_index'] == 0
+    assert mixed(client).get_json()['action'] == 'duplicate_ignored'
+    assert sorted(x.concept_guid for x in CdrDeliveryLog.query) == sorted(
+        [NOTE, OTHER_CONCEPT])
+
+
+def test_a_mixed_questionnaire_is_refused_whole(client, world):
+    world.scope_defined, world.permitted = False, []
+    qr = {'resourceType': 'QuestionnaireResponse', 'item': [
+        {'linkId': 'puls', 'code': [{'code': OTHER_CONCEPT}],
+         'answer': [{'valueInteger': 72}]}, *qr_item()['item']]}
+    r = client.post(f'/api/v1/provider/report/{SR}', headers=PROVIDER, json={
+        'grant_token': 'grant', 'status': 'completed', 'report_payload': qr})
+    assert r.status_code == 403 and r.get_json()['code'] == 'SCOPE_VIOLATION'
+    assert CdrDeliveryLog.query.count() == 0
+
+
+def test_an_unscoped_contract_still_permits_other_concepts(client, world):
+    world.scope_defined, world.permitted = False, []
+    r = scheduled(client, transaction_guid=TX2, value=72)
+    assert r.status_code == 202 and 'observations_rejected' not in r.get_json()
+    assert r.get_json()['action'] == 'created'
+
+
+@pytest.mark.parametrize('send', [patient, scheduled_patient, patient_qr])
+def test_the_patient_channel_has_no_contract_gate(client, world, send):
+    world.scope_defined, world.permitted = False, []
+    assert send(client).status_code in (201, 202)
+
+
+def test_a_linkid_that_is_the_concept_has_the_same_limits(client, world):
+    r = client.post(f'/api/v1/patient-tasks/{SR}/report', headers=APP, json={
+        'patient_guid': PATIENT, 'care_unit_guid': UNIT, 'status': 'completed',
+        'report_payload': {'questionnaire_response': {'item': [
+            {'linkId': NOTE, 'answer': [{'valueString': 'x' * 1025}]}]}}})
+    assert r.status_code == 422 and CdrDeliveryLog.query.count() == 0
 
 
 def test_other_concepts_are_untouched(client, app, world):
@@ -357,8 +441,7 @@ def test_another_care_plan_is_403(client, world, send):
     assert CdrDeliveryLog.query.count() == 0
 
 
-@pytest.mark.parametrize('scope_defined,permitted', [
-    (True, [OTHER_CONCEPT]), (True, []), (False, [])])
+@pytest.mark.parametrize('scope_defined,permitted', UNNAMED)
 def test_provider_blocked_unless_the_contract_names_the_concept(
         client, world, scope_defined, permitted):
     """An unscoped contract permits other data, but not this."""

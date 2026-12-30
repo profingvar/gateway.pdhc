@@ -366,13 +366,31 @@ class ReportIngestionService:
         # the obligatory-on-completed completeness check (a contract can't
         # be completed without its obligatory returns), and the degenerate
         # case where every observation is out of scope (nothing to accept).
+        #
+        # T-0012: a Clinical Note must be NAMED by the contract. A contract
+        # without a scope permits every other concept, but not a note.
         rejected_out_of_scope = list(rejected_out_of_scale)
-        if scope_result.scope_defined and observations:
+        rejected_notes = []
+        has_note = any(_note.is_note(o.get('concept_guid')) for o in observations)
+        if observations and (scope_result.scope_defined or has_note):
             permitted = scope_result.all_permitted_guids
             kept = []
             for idx, obs in enumerate(observations):
                 concept_guid = obs.get('concept_guid')
-                if concept_guid and concept_guid not in permitted:
+                if _note.is_note(concept_guid):
+                    if _note.permitted_by(scope_result):
+                        kept.append(obs)
+                    else:
+                        rejected_notes.append({
+                            'observation_index': original_index.get(id(obs), idx),
+                            'code': 'SCOPE_VIOLATION',
+                            'concept_guid': concept_guid,
+                            'transaction_guid': obs.get('transaction_guid'),
+                            'message': 'The contract does not name Clinical '
+                                       'Note in its return scope',
+                        })
+                elif (scope_result.scope_defined and concept_guid
+                        and concept_guid not in permitted):
                     rejected_out_of_scope.append({
                         'observation_index': original_index.get(id(obs), idx),
                         'concept_guid': concept_guid,
@@ -381,6 +399,7 @@ class ReportIngestionService:
                     })
                 else:
                     kept.append(obs)
+            rejected_out_of_scope.extend(rejected_notes)
 
             if rejected_out_of_scope:
                 _audit_rejection(service_request_guid, patient_guid,
@@ -392,7 +411,8 @@ class ReportIngestionService:
             # ACCEPTED set. Only the completeness error (no per-observation
             # index) is a hard failure; per-obs scope errors were already
             # handled above by dropping.
-            if status == 'completed' and scope_result.obligatory_guids:
+            if (scope_result.scope_defined and status == 'completed'
+                    and scope_result.obligatory_guids):
                 _ok, _errs = ContractScopeService.validate_observations(
                     scope_result, observations, status,
                     service_request_guid=service_request_guid,
@@ -431,12 +451,25 @@ class ReportIngestionService:
             service_request_guid=service_request_guid,
             payload_hash=payload_hash,
         ).first()
-        if existing:
+        # T-0012: a mixed report whose note was refused is stored without it.
+        # The same report sent again must not hide that: the note is refused
+        # by name again, or stored if the contract now names it.
+        late_notes = []
+        if existing and has_note and not rejected_notes:
+            if not CdrDeliveryLog.query.filter_by(
+                    service_request_guid=service_request_guid,
+                    payload_hash=payload_hash,
+                    concept_guid=_note.CONCEPT_GUID).first():
+                late_notes = [o for o in observations
+                              if _note.is_note(o.get('concept_guid'))]
+        if existing and not late_notes:
             return {
                 'status': 'accepted',
                 'receipt_guid': existing.guid,
                 'service_request_guid': service_request_guid,
                 'action': 'duplicate_ignored',
+                **({'observations_rejected': rejected_notes}
+                   if rejected_notes else {}),
             }
 
         # ── Step 9: Store observations (per-obs idempotency, #148) ──
@@ -447,6 +480,14 @@ class ReportIngestionService:
         # instead of duplicating the unchanged ones.
         stored = []
         ignored = []
+        if late_notes:
+            ignored = [{
+                'observation_index': original_index.get(id(o)),
+                'transaction_guid': o.get('transaction_guid'),
+                'reason': 'duplicate_prior_submission',
+                'receipt_guid': existing.guid,
+            } for o in observations if not _note.is_note(o.get('concept_guid'))]
+            observations = late_notes
         seen_in_batch = set()
         # #1054: per-item refusals of a version cdr would refuse. The previous
         # state is read from the log, which includes this batch's own rows
@@ -862,12 +903,13 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
         code = None
         if note_errors:
             code, http, details = 'VALIDATION_ERROR', 422, note_errors
-        elif (scope_result is not None and scope_result.scope_defined
-                and _note.CONCEPT_GUID not in {
-                    c.lower() for c in scope_result.all_permitted_guids}):
+        elif not _note.permitted_by(scope_result):
+            # The whole report: the stored questionnaire holds every answer,
+            # so it cannot be kept without the note.
             code, http = 'SCOPE_VIOLATION', 403
             details = [{'concept_guid': _note.CONCEPT_GUID,
-                        'message': 'Concept not in contract return scope'}]
+                        'message': 'The contract does not name Clinical Note '
+                                   'in its return scope'}]
         if code:
             db.session.rollback()
             _audit_rejection(sr_guid, patient_guid, org_guid, contract_guid,
@@ -969,15 +1011,16 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
 def _qr_notes(leaves, txn_map, care_plan_guid):
     """``({id(answer): note fields}, errors)`` for the Clinical Note answers
     of a QuestionnaireResponse (T-0012), shared with the patient channel. An
-    item is a note when its code says so or its linkId is a Clinical Note
-    transaction."""
+    item is a note when its code or linkId is the concept, or its linkId is a
+    Clinical Note transaction."""
     docs, errors = {}, []
     for item, _group in leaves:
         link_id = item.get('linkId')
         txn = (txn_map or {}).get(link_id) or {}
         codes = item.get('code') or []
         coded = codes[0].get('code') if codes and isinstance(codes[0], dict) else None
-        if not (_note.is_note(coded) or _note.is_note(txn.get('concept_guid'))
+        if not (_note.is_note(coded) or _note.is_note(link_id)
+                or _note.is_note(txn.get('concept_guid'))
                 or _note.is_note(txn.get('goal_concept_guid'))):
             continue
         for answer in item.get('answer') or []:
