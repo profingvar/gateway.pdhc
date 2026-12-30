@@ -26,6 +26,7 @@ from .cdr_client import CdrClient, CdrRejected, CdrUnavailable
 from .fhir_observation_builder import build_fhir_observation, build_canonical_observation
 from .response_types import UnknownResponseType
 from .sr_context import SRContextService
+from . import clinical_note as _note
 from . import data_origin as _origin
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,15 @@ def _deliver_one(log):
             ('concept_guid',         log.concept_guid),
             ('patient_org_guid',     log.fhir_observation_json.get('patient_org_guid')),
         )
+    elif _note.is_spontaneous_row(log):
+        # T-0012: no ServiceRequest by design; its care plan stands in for
+        # it. A provider's note still needs its contract and organisation,
+        # and only a patient's own note may lack them.
+        raw_note = log.fhir_observation_json
+        checks = (('care_plan_guid', raw_note.get('care_plan_guid')),)
+        if raw_note.get('performer') != 'patient':
+            checks += (('contract_guid', log.contract_guid),
+                       ('provider_org_guid', log.provider_org_guid))
     elif is_patient_card_row(log):
         raw_card = log.fhir_observation_json
         checks = (
@@ -379,6 +389,17 @@ def _build_payload(log_row):
     # author_org_guid note below).
     raw = getattr(log_row, 'fhir_observation_json', None)
     raw = raw if isinstance(raw, dict) else {}
+    if _note.is_note(getattr(log_row, 'concept_guid', None)):
+        # T-0012: checked at ingest, so it holds even when request.pdhc
+        # cannot be asked now.
+        sr_care_plan_guid = raw.get('care_plan_guid') or sr_care_plan_guid
+    if _note.is_spontaneous_row(log_row):
+        sr_plan_definition_guid = raw.get('plan_definition_guid')
+        sr_requesting_org_guid = raw.get('requesting_org_guid')
+        sr_patient_org_guid = raw.get('patient_org_guid')
+        if log_row.contract_guid and sr_requesting_org_guid:
+            contract_scopes = {log_row.contract_guid: {
+                'parties': {'requesting_org_guid': sr_requesting_org_guid}}}
     review_required = raw.get('review_required') is True
     if review_required:
         if getattr(log_row, 'data_origin', None) != _origin.PATIENT_GENERATED:
@@ -421,6 +442,8 @@ def _build_payload(log_row):
         # #1072: who submitted it. The ServiceRequest, the review marker,
         # data_origin and patient_org_guid are carried by the shared keys.
         review_context['source_service'] = raw.get('source_service') or 'patientapp.pdhc'
+    elif _note.is_spontaneous_row(log_row) and raw.get('source_service'):
+        review_context['source_service'] = raw['source_service']
     return {
         'patient_guid': log_row.patient_guid,
         'source_type': 'fhir',

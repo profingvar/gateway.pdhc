@@ -38,7 +38,7 @@ from .ips_client import EpsUnavailable, patient_listed_at_unit
 from .observation_validator import ObservationValidator
 from .report_ingestion import (_extract_qr_answer, _qr_child_json,
                                _walk_qr_items, enrich_from_transaction_map,
-                               split_out_of_scale)
+                               _qr_notes, split_out_of_scale)
 from .sr_context import SRContextService
 from .sso_service import current_session_id, outbound_session_headers
 
@@ -49,7 +49,7 @@ PERFORMER_PATIENT = 'patient'
 STATUSES = ('in-progress', 'completed')
 #: What a patient may send per observation. Everything else (concept, unit,
 #: ranges, and any marker the forwarder reads) is the gateway's to set.
-OBS_FIELDS = ('transaction_guid', 'value', 'recorded_at')
+OBS_FIELDS = ('transaction_guid', 'value', 'recorded_at', 'note_header')
 
 ERR_VALIDATION = 'validation'
 ERR_NOT_AT_UNIT = 'patient_not_at_unit'
@@ -178,11 +178,16 @@ def list_tasks(args):
     """GET /api/v1/patient-tasks."""
     patient_guid, unit = _identity(args)
     _check_unit(patient_guid, unit)
+    return {'items': fetch_items(patient_guid)}
+
+
+def fetch_items(patient_guid):
+    """request.pdhc's list of this patient's active tasks, or 503."""
     status, data = _request_call('GET', '', params={'patient_guid': patient_guid})
     items = data.get('items') if isinstance(data, dict) else None
     if status != 200 or not isinstance(items, list):
         raise _unavailable(status)
-    return {'items': items}
+    return items
 
 
 def get_task(sr_guid, args):
@@ -287,6 +292,7 @@ def report(sr_guid, body):
         'sr_guid': sr_guid, 'patient_guid': patient_guid,
         'patient_org_guid': patient_org_guid, 'payload_hash': payload_hash,
         'txn_map': ctx.transaction_map(), 'unit': unit,
+        'care_plan_guid': ctx.care_plan_guid,
     }
     if obs_in is not None:
         receipt, stored, items, rejected = _store_observations(obs_in, **common)
@@ -337,12 +343,13 @@ def _reject_all(patient_guid, sr_guid, rejected):
 
 
 def _store_observations(obs_in, *, sr_guid, patient_guid, patient_org_guid,
-                        payload_hash, txn_map, unit):
+                        payload_hash, txn_map, unit, care_plan_guid):
     # Only what a patient may say; every other key is the gateway's.
     obs_list = [{k: o[k] for k in OBS_FIELDS if k in o} if isinstance(o, dict) else o
                 for o in obs_in]
     if all(isinstance(o, dict) for o in obs_list):
-        enrich_from_transaction_map(obs_list, txn_map)
+        enrich_from_transaction_map(obs_list, txn_map,
+                                    care_plan_guid=care_plan_guid)
     validation = ObservationValidator.validate_observations(obs_list)
     if not validation.valid:
         _audit('patient_task.rejected', patient_guid, sr_guid,
@@ -397,7 +404,8 @@ def _measurement(txn):
 
 
 def _store_questionnaire_response(qr_in, *, sr_guid, patient_guid,
-                                  patient_org_guid, payload_hash, txn_map, unit):
+                                  patient_org_guid, payload_hash, txn_map, unit,
+                                  care_plan_guid):
     qr = dict(qr_in)
     qr['resourceType'] = 'QuestionnaireResponse'
     # Who it is about and what it answers are the server's to say.
@@ -450,11 +458,20 @@ def _store_questionnaire_response(qr_in, *, sr_guid, patient_guid,
                        f'{_review.MAX_LINK_ID} characters and a storable answer',
                        details)
 
+    # T-0012: refused, never dropped, like every other answer here.
+    note_docs, note_errors = _qr_notes(leaves, txn_map, care_plan_guid)
+    if note_errors:
+        db.session.rollback()
+        _audit('patient_task.rejected', patient_guid, sr_guid,
+               reason='VALIDATION_ERROR', errors=note_errors)
+        raise APIError('The Clinical Note was refused', code='VALIDATION_ERROR',
+                       status_code=422, details=note_errors)
+
     # Same scale rule as the observations, for an item whose linkId is one
     # of the ServiceRequest's transactions.
     probes = []
     for item, group, answer, value, rtype in answers:
-        txn = txn_map.get(item['linkId']) or {}
+        txn = {} if id(answer) in note_docs else txn_map.get(item['linkId']) or {}
         probes.append({'value': value, 'transaction_guid': item['linkId'],
                        'concept_guid': _measurement(txn)[0] if txn else None,
                        'scale_min': txn.get('scale_min'),
@@ -483,6 +500,10 @@ def _store_questionnaire_response(qr_in, *, sr_guid, patient_guid,
             qr.get('questionnaire', ''), parent.guid, value, rtype, group=group,
             review_required=True, patient_org_guid=patient_org_guid)
         doc.update(_row_markers(patient_org_guid, sr_guid))
+        note_doc = note_docs.get(id(answer))
+        if note_doc:
+            doc.update(note_doc)
+            concept_guid = note_doc['concept_guid']
         child = CdrDeliveryLog(
             patient_guid=patient_guid,
             service_request_guid=sr_guid,

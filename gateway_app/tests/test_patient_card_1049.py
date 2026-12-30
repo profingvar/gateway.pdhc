@@ -190,6 +190,7 @@ def test_the_key_opens_exactly_the_patient_routes(app):
         ('GET', '/api/v1/patient-tasks'),
         ('GET', '/api/v1/patient-tasks/<service_request_guid>'),
         ('POST', '/api/v1/patient-tasks/<service_request_guid>/report'),
+        ('POST', '/api/v1/patient/clinical-note'),            # T-0012
     }
 
 

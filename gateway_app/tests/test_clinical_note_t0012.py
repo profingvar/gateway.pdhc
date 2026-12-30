@@ -1,0 +1,459 @@
+"""T-0012 — Clinical Note: scheduled reports, both spontaneous endpoints, and
+what cdr1 receives. The real routes and the real forwarder run; only outbound
+HTTP is faked. Synthetic data only."""
+import json
+import uuid
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
+
+from app.models import AuditLog, CdrDeliveryLog
+from app.services import cdr_forwarder, clinical_note, patient_sync
+
+NOTE = '00000000-0000-4000-8000-00000000c101'
+OTHER_CONCEPT = str(uuid.uuid4())
+GOAL = str(uuid.uuid4())
+PATIENT, UNIT, ORG, CONTRACT, SR, TX, TX2, PLAN = (str(uuid.uuid4()) for _ in range(8))
+SR_ORG, REQ_ORG = str(uuid.uuid4()), str(uuid.uuid4())
+KEY = 'k-' + 'x' * 40
+PROVIDER = {'X-Provider-Token': 'pat'}
+APP = {'X-Source-Service': 'patientapp.pdhc', 'X-Service-Key': KEY}
+SECRET_TEXT = 'Synthetic note body åäö'
+
+
+def _resp(status, payload, headers=None):
+    r = MagicMock(status_code=status, text=json.dumps(payload), headers=headers or {})
+    r.json.return_value = payload
+    return r
+
+
+class World:
+    def __init__(self):
+        self.ingested = []
+        self.scope_defined = True
+        self.permitted = [NOTE]
+        self.contract_status = 'executed'
+        self.scope_down = False
+        self.grant_ok = True
+        self.at_unit = True
+        self.task_ctx_down = False
+        self.pat_scopes = 'read,write'
+        self.items = [{'service_request_guid': SR}]
+        self.ctx = {
+            'service_request_guid': SR, 'patient_guid': PATIENT,
+            'patient_org_guid': SR_ORG, 'requesting_org_guid': REQ_ORG,
+            'care_plan_guid': PLAN, 'status': 'active',
+            'transactions': [
+                {'transaction_guid': TX, 'concept_guid': NOTE,
+                 'concept_name': 'Clinical Note', 'response_type': 'text'},
+                {'transaction_guid': TX2, 'concept_guid': OTHER_CONCEPT,
+                 'concept_name': 'Puls', 'response_type': 'numeric'}]}
+
+    def get(self, url, **kw):
+        if url.endswith('/clinics'):
+            unit = UNIT if self.at_unit else str(uuid.uuid4())
+            return _resp(200, [{'care_unit_guid': unit, 'is_active': True}])
+        if url.endswith('/context'):
+            return _resp(503, {}) if self.task_ctx_down else _resp(200, self.ctx)
+        if url.endswith('/scope'):
+            if self.scope_down:
+                raise requests.ConnectionError('down')
+            return _resp(200, {
+                'status': self.contract_status, 'period': None,
+                'scope_defined': self.scope_defined,
+                'return_scope': {'obligatory_return': [], 'optional_return': [
+                    {'concept_guid': c} for c in self.permitted]}})
+        raise AssertionError(url)
+
+    def post(self, url, json=None, **kw):
+        if url.endswith('/validate-token'):
+            return _resp(200, {'provider_org_guid': ORG, 'contract_guid': CONTRACT,
+                               'scopes': self.pat_scopes, 'delivery_mode': 'poll'})
+        if url.endswith('/grant/validate'):
+            return _resp(200, {'valid': self.grant_ok, 'contract_guid': CONTRACT})
+        if url.endswith('/api/v1/ingest'):
+            self.ingested.append(json)
+            return _resp(201, {'guid': str(uuid.uuid4())})
+        return _resp(200, {})
+
+    def request(self, method, url, **kw):
+        if url.endswith('/patient-channel/tasks'):
+            return _resp(200, {'items': self.items})
+        if url.endswith('/status'):
+            return _resp(200, {'delivery_status': 'completed'})
+        return _resp(200, {'patient_guid': PATIENT})
+
+
+@pytest.fixture
+def world(app, db):
+    w = World()
+    patient_sync.reset_cache()
+    new = {'CDR_FORWARDING_ENABLED': True, 'PATIENTAPP_PDHC_SERVICE_KEY': KEY,
+           'IPS_BASE_URL': 'http://mock-eps', 'IPS_API_KEY': 'k'}
+    saved = {k: app.config.get(k) for k in new}
+    app.config.update(new)
+    with patch.object(requests, 'get', side_effect=w.get), \
+         patch.object(requests, 'post', side_effect=w.post), \
+         patch.object(requests, 'request', side_effect=w.request):
+        yield w
+    app.config.update(saved)
+    patient_sync.reset_cache()
+
+
+def _body(base, over):
+    base.update(over)
+    return {k: v for k, v in base.items() if v is not ...}
+
+
+def provider(client, headers=PROVIDER, **over):
+    return client.post('/api/v1/provider/clinical-note', headers=headers, json=_body({
+        'patient_guid': PATIENT, 'care_plan_guid': PLAN, 'service_request_guid': SR,
+        'grant_token': 'grant', 'text': SECRET_TEXT}, over))
+
+
+def patient(client, headers=APP, **over):
+    return client.post('/api/v1/patient/clinical-note', headers=headers, json=_body({
+        'patient_guid': PATIENT, 'care_unit_guid': UNIT, 'care_plan_guid': PLAN,
+        'text': SECRET_TEXT}, over))
+
+
+def scheduled(client, **over):
+    obs = _body({'transaction_guid': TX, 'value': SECRET_TEXT}, over)
+    return client.post(f'/api/v1/provider/report/{SR}', headers=PROVIDER, json={
+        'patient_guid': PATIENT, 'grant_token': 'grant', 'status': 'completed',
+        'report_payload': {'observations': [obs]}})
+
+
+def scheduled_patient(client, **over):
+    obs = _body({'transaction_guid': TX, 'value': SECRET_TEXT}, over)
+    return client.post(f'/api/v1/patient-tasks/{SR}/report', headers=APP, json={
+        'patient_guid': PATIENT, 'care_unit_guid': UNIT, 'status': 'completed',
+        'report_payload': {'observations': [obs]}})
+
+
+def qr_item(text=SECRET_TEXT):
+    return {'item': [{'linkId': 'note', 'code': [{'code': NOTE}],
+                      'answer': [{'valueString': text}]}]}
+
+
+def scheduled_qr(client, text=SECRET_TEXT):
+    return client.post(f'/api/v1/provider/report/{SR}', headers=PROVIDER, json={
+        'grant_token': 'grant', 'status': 'completed',
+        'report_payload': {'resourceType': 'QuestionnaireResponse', **qr_item(text)}})
+
+
+def patient_qr(client, text=SECRET_TEXT):
+    return client.post(f'/api/v1/patient-tasks/{SR}/report', headers=APP, json={
+        'patient_guid': PATIENT, 'care_unit_guid': UNIT, 'status': 'completed',
+        'report_payload': {'questionnaire_response': qr_item(text)}})
+
+
+ALL = [provider, patient, scheduled, scheduled_patient]
+SPONTANEOUS = [provider, patient]
+QR = [scheduled_qr, patient_qr]
+
+
+def delivered(app, world):
+    assert cdr_forwarder.run_forwarding_cycle(app) == 1
+    (payload,) = world.ingested
+    return payload, payload['fhir_resource']
+
+
+def ext(resource, url):
+    return [e for e in resource['extension'] if e['url'] == url]
+
+
+def assert_canonical(resource, origin, header='Clinical Note', text=SECRET_TEXT):
+    assert resource['resourceType'] == 'Observation' and resource['status'] == 'final'
+    assert resource['valueString'] == text
+    assert resource['category'] == [{'coding': [{
+        'system': 'http://terminology.hl7.org/CodeSystem/observation-category',
+        'code': 'clinical-note', 'display': 'Clinical Note'}]}]
+    codings = resource['code']['coding']
+    assert codings[0]['system'] == 'urn:pdhc:concept' and codings[0]['code'] == NOTE
+    assert {'system': 'http://loinc.org', 'code': '11488-4',
+            'display': 'Clinical Note'} in codings
+    assert {'system': 'https://plan.pdhc.se/concepts', 'code': NOTE,
+            'display': 'Clinical Note'} in codings
+    assert resource['code']['text'] == 'Clinical Note'
+    assert ext(resource, 'urn:pdhc:fhir:extension:clinical-note-header') == [
+        {'url': 'urn:pdhc:fhir:extension:clinical-note-header', 'valueString': header}]
+    assert ext(resource, 'urn:pdhc:fhir:extension:note-origin') == [
+        {'url': 'urn:pdhc:fhir:extension:note-origin', 'valueCode': origin}]
+    assert {'reference': f'CarePlan/{PLAN}'} in resource['basedOn']
+
+
+# ── what cdr1 receives ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize('send', [scheduled, scheduled_patient, *QR])
+def test_scheduled_note_reaches_cdr(client, app, world, send):
+    r = send(client)
+    assert r.status_code in (201, 202), r.get_json()
+    payload, res = delivered(app, world)
+    assert_canonical(res, 'scheduled')
+    assert [b.get('type') for b in res['basedOn']] == [None, 'ServiceRequest']
+    assert res['basedOn'][1]['identifier'] == {'value': SR}
+    assert payload['clinical_context']['care_plan_guid'] == PLAN
+
+
+def test_spontaneous_provider_note_reaches_cdr(client, app, world):
+    r = provider(client, note_header='  Uppföljning ')
+    assert r.status_code == 202, r.get_json()
+    assert r.get_json()['note_header'] == 'Uppföljning'
+    payload, res = delivered(app, world)
+    assert_canonical(res, 'spontaneous', header='Uppföljning')
+    assert res['basedOn'] == [{'reference': f'CarePlan/{PLAN}'}]
+    assert res['performer'][0]['identifier'] == {'value': ORG}
+    cc = payload['clinical_context']
+    assert (cc['care_plan_guid'], cc['contract_guid'], cc['provider_org_guid'],
+            cc['patient_org_guid'], cc['requesting_org_guid']) == (
+                PLAN, CONTRACT, ORG, SR_ORG, REQ_ORG)
+    assert cc['service_request_guid'] is None and cc['data_origin'] is None
+
+
+def test_spontaneous_patient_note_reaches_cdr(client, app, world):
+    assert patient(client).status_code == 202
+    payload, res = delivered(app, world)
+    assert_canonical(res, 'spontaneous')
+    assert res['basedOn'] == [{'reference': f'CarePlan/{PLAN}'}]
+    assert res['performer'] == [{'reference': f'Patient/{PATIENT}',
+                                 'type': 'Patient', 'display': 'Patient'}]
+    cc = payload['clinical_context']
+    assert cc['data_origin'] == 'patient_generated'
+    assert cc['source_service'] == 'patientapp.pdhc'
+    assert cc['care_plan_guid'] == PLAN and cc['patient_org_guid'] == SR_ORG
+
+
+def test_a_patient_clients_pat_forces_the_origin_flag(client, world):
+    world.pat_scopes = 'read,write,patient_generated'
+    assert provider(client).status_code == 202
+    assert CdrDeliveryLog.query.one().data_origin == 'patient_generated'
+
+
+# ── limits, on every way in ─────────────────────────────────────────────
+
+def _sends_text(send, client, text):
+    field = 'text' if send in SPONTANEOUS else 'value'
+    return send(client, text) if send in QR else send(client, **{field: text})
+
+
+@pytest.mark.parametrize('send', ALL + QR)
+@pytest.mark.parametrize('text', ['', ' \n\t ', 'å' * 1025])
+def test_bad_text_is_422(client, world, send, text):
+    r = _sends_text(send, client, text)
+    assert r.status_code == 422, r.get_json()
+    assert r.get_json()['code'] == 'VALIDATION_ERROR'
+    assert CdrDeliveryLog.query.count() == 0
+
+
+@pytest.mark.parametrize('send', ALL)
+@pytest.mark.parametrize('text', [None, 5, ...])
+def test_a_missing_or_non_string_text_is_422(client, world, send, text):
+    assert _sends_text(send, client, text).status_code == 422
+    assert CdrDeliveryLog.query.count() == 0
+
+
+@pytest.mark.parametrize('send', ALL + QR)
+def test_1024_characters_are_accepted_after_trimming(client, app, world, send):
+    assert _sends_text(send, client, f"  {'😀' * 1024}\n").status_code in (201, 202)
+    assert delivered(app, world)[1]['valueString'] == '😀' * 1024
+
+
+@pytest.mark.parametrize('send', ALL)
+@pytest.mark.parametrize('header,ok', [
+    ('h' * 120, True), ('h' * 121, False), (7, False)])
+def test_header_limit(client, app, world, send, header, ok):
+    r = send(client, note_header=header)
+    if ok:
+        assert r.status_code in (201, 202)
+        assert_canonical(delivered(app, world)[1],
+                         'spontaneous' if send in SPONTANEOUS else 'scheduled',
+                         header=header)
+    else:
+        assert r.status_code == 422 and CdrDeliveryLog.query.count() == 0
+
+
+@pytest.mark.parametrize('send', ALL)
+@pytest.mark.parametrize('header', [None, '', '   '])
+def test_blank_header_is_the_default(client, world, send, header):
+    assert send(client, note_header=header).status_code in (201, 202)
+    assert CdrDeliveryLog.query.one().fhir_observation_json['note_header'] == 'Clinical Note'
+
+
+# ── scheduled: what the plan decides ────────────────────────────────────
+
+def test_the_plans_header_wins(client, app, world):
+    world.ctx['transactions'][0]['note_header'] = 'Veckobrev'
+    assert scheduled(client, note_header='Mine').status_code == 202
+    assert_canonical(delivered(app, world)[1], 'scheduled', header='Veckobrev')
+
+
+def test_the_client_cannot_choose_origin_or_care_plan(client, app, world):
+    assert scheduled(client, note_origin='spontaneous',
+                     care_plan_guid=str(uuid.uuid4())).status_code == 202
+    assert_canonical(delivered(app, world)[1], 'scheduled')
+
+
+def test_a_goal_does_not_turn_the_note_into_a_measurement(client, app, world):
+    world.ctx['transactions'][0].update(
+        goal_concept_guid=GOAL, goal_concept_name='B-glukos', response_type='numeric',
+        unit='mmol/L', range_min=4, range_max=7, scale_min=0, scale_max=40)
+    assert scheduled(client, value='500').status_code == 202
+    res = delivered(app, world)[1]
+    assert_canonical(res, 'scheduled', text='500')
+    assert 'referenceRange' not in res
+
+
+@pytest.mark.parametrize('send', [scheduled, scheduled_patient, *QR])
+def test_a_scheduled_note_without_a_care_plan_is_422(client, world, send):
+    world.ctx['care_plan_guid'] = None
+    r = send(client)
+    assert r.status_code == 422
+    assert 'care_plan_guid' in {d['field'] for d in r.get_json()['details']}
+    assert CdrDeliveryLog.query.count() == 0
+
+
+@pytest.mark.parametrize('send', [scheduled, scheduled_qr])
+def test_a_scheduled_note_outside_the_scope_is_403(client, world, send):
+    world.permitted = [OTHER_CONCEPT]
+    r = send(client)
+    assert r.status_code == 403 and r.get_json()['code'] == 'SCOPE_VIOLATION'
+    assert CdrDeliveryLog.query.count() == 0
+
+
+def test_other_concepts_are_untouched(client, app, world):
+    world.permitted = [OTHER_CONCEPT]
+    assert scheduled(client, transaction_guid=TX2, value=72,
+                     note_header='h' * 500).status_code == 202
+    res = delivered(app, world)[1]
+    assert res['category'][0]['coding'][0]['code'] == 'laboratory'
+    assert len(res['code']['coding']) == 2
+    assert not ext(res, clinical_note.EXT_ORIGIN) and not ext(res, clinical_note.EXT_HEADER)
+    assert 'CarePlan/' not in json.dumps(res['basedOn'])
+
+
+# ── spontaneous: care plan and access ───────────────────────────────────
+
+@pytest.mark.parametrize('send', SPONTANEOUS)
+@pytest.mark.parametrize('field', ['care_plan_guid', 'patient_guid'])
+@pytest.mark.parametrize('value', [..., None, '', 'not-a-guid'])
+def test_missing_guid_is_422(client, world, send, field, value):
+    r = send(client, **{field: value})
+    assert r.status_code == 422, r.get_json()
+    assert field in {d['field'] for d in r.get_json()['details']}
+    assert CdrDeliveryLog.query.count() == 0
+
+
+@pytest.mark.parametrize('field', ['service_request_guid', 'grant_token'])
+def test_the_provider_must_show_its_grant(client, world, field):
+    assert provider(client, **{field: ...}).status_code == 422
+
+
+@pytest.mark.parametrize('send', SPONTANEOUS)
+def test_another_care_plan_is_403(client, world, send):
+    r = send(client, care_plan_guid=str(uuid.uuid4()))
+    assert r.status_code == 403 and r.get_json()['code'] == 'CARE_PLAN_MISMATCH'
+    assert CdrDeliveryLog.query.count() == 0
+
+
+@pytest.mark.parametrize('scope_defined,permitted', [
+    (True, [OTHER_CONCEPT]), (True, []), (False, [])])
+def test_provider_blocked_unless_the_contract_names_the_concept(
+        client, world, scope_defined, permitted):
+    """An unscoped contract permits other data, but not this."""
+    world.scope_defined, world.permitted = scope_defined, permitted
+    r = provider(client)
+    assert r.status_code == 403
+    assert r.get_json()['error'] == r.get_json()['code'] == 'SCOPE_VIOLATION'
+    assert CdrDeliveryLog.query.count() == 0
+    row = AuditLog.query.filter_by(event_type='clinical_note.rejected').one()
+    assert row.actor_guid == ORG and row.data_subject_guid == PATIENT
+    assert row.payload_snapshot['rejection_code'] == 'SCOPE_VIOLATION'
+    assert row.payload_snapshot['contract_guid'] == CONTRACT
+
+
+@pytest.mark.parametrize('setup,over,status,code', [
+    ({'grant_ok': False}, {}, 403, 'GRANT_TOKEN_INVALID'),
+    ({'contract_status': 'revoked'}, {}, 403, 'CONTRACT_INACTIVE'),
+    ({'scope_down': True}, {}, 503, 'SERVICE_UNAVAILABLE'),
+    ({}, {'patient_guid': str(uuid.uuid4())}, 403, 'PATIENT_MISMATCH'),
+    ({}, {'contract_guid': str(uuid.uuid4())}, 403, 'CONTRACT_MISMATCH'),
+    ({'pat_scopes': 'read'}, {}, 403, 'FORBIDDEN'),
+])
+def test_provider_refusals_store_nothing(client, world, setup, over, status, code):
+    for k, v in setup.items():
+        setattr(world, k, v)
+    r = provider(client, **over)
+    assert (r.status_code, r.get_json()['code']) == (status, code)
+    assert CdrDeliveryLog.query.count() == 0
+
+
+@pytest.mark.parametrize('send,headers', [
+    (provider, {}), (provider, APP), (patient, {}), (patient, PROVIDER)])
+def test_each_door_takes_only_its_own_credential(client, world, send, headers):
+    assert send(client, headers=headers).status_code == 401
+    assert CdrDeliveryLog.query.count() == 0
+
+
+@pytest.mark.parametrize('setup,status,code', [
+    ({'at_unit': False}, 403, 'patient_not_at_unit'),
+    ({'items': []}, 403, 'CARE_PLAN_MISMATCH'),
+    ({'task_ctx_down': True}, 503, 'request_unavailable'),
+])
+def test_patient_refusals_store_nothing(client, world, setup, status, code):
+    for k, v in setup.items():
+        setattr(world, k, v)
+    r = patient(client)
+    assert (r.status_code, r.get_json()['code']) == (status, code)
+    assert CdrDeliveryLog.query.count() == 0
+
+
+# ── resends and audit ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize('send', SPONTANEOUS)
+def test_a_resend_with_recorded_at_is_one_note(client, app, world, send):
+    at = '2026-12-30T10:00:00+01:00'
+    first, again = (send(client, recorded_at=at).get_json() for _ in range(2))
+    assert (first['action'], again['action']) == ('created', 'duplicate_ignored')
+    assert first['receipt_guid'] == again['receipt_guid']
+    assert delivered(app, world)[1]['effectiveDateTime'] == at
+
+
+@pytest.mark.parametrize('send', SPONTANEOUS)
+def test_without_recorded_at_two_notes_are_two(client, world, send):
+    assert [send(client).status_code for _ in range(2)] == [202, 202]
+    assert CdrDeliveryLog.query.count() == 2
+
+
+@pytest.mark.parametrize('at', ['yesterday', '2026-12-30T10:00:00', 5])
+def test_bad_recorded_at_is_422(client, world, at):
+    assert provider(client, recorded_at=at).status_code == 422
+
+
+@pytest.mark.parametrize('send', ALL)
+def test_the_text_never_reaches_the_audit_log(client, app, world, send):
+    assert send(client).status_code in (201, 202)
+    cdr_forwarder.run_forwarding_cycle(app)
+    send(client, note_header='h' * 121)
+    rows = AuditLog.query.all()
+    assert rows and SECRET_TEXT not in json.dumps(
+        [a.payload_snapshot for a in rows], ensure_ascii=False)
+
+
+@pytest.mark.parametrize('column', ['contract_guid', 'provider_org_guid'])
+def test_a_provider_row_without_its_contract_or_org_is_not_sent(
+        client, app, world, db, column):
+    provider(client)
+    setattr(CdrDeliveryLog.query.one(), column, None)
+    db.session.commit()
+    assert cdr_forwarder.run_forwarding_cycle(app) == 0
+    assert CdrDeliveryLog.query.one().status == 'failed' and not world.ingested
+
+
+def test_a_row_with_a_service_request_is_never_spontaneous():
+    row = CdrDeliveryLog(concept_guid=NOTE, service_request_guid=SR,
+                         fhir_observation_json={'note_origin': 'spontaneous'})
+    assert not clinical_note.is_spontaneous_row(row)
+    row.service_request_guid = None
+    assert clinical_note.is_spontaneous_row(row)

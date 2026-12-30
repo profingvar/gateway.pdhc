@@ -208,7 +208,7 @@ storage), `require_patientapp_key` in `app/api/auth.py`,
 **Door.** `X-Source-Service: patientapp.pdhc` + `X-Service-Key` equal
 (`hmac.compare_digest`) to gateway's own `PATIENTAPP_PDHC_SERVICE_KEY`. Empty
 or unset admits nobody. This is the only service-key door into gateway and it
-opens this route only; every other route still needs its own credential (PAT
+opens this route, `/patient-tasks` and `/patient/clinical-note` only; every other route still needs its own credential (PAT
 or SSO bearer), and a PAT or bearer does not open this one. `AUTH_DISABLED`
 does not relax it. Every refusal is the same 401 `invalid_service_credentials`;
 the real reason (`not_configured`, `wrong_source`, `missing_key`, `wrong_key`)

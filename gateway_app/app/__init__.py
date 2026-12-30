@@ -59,7 +59,7 @@ def create_app(config_class=Config):
         try:
             db.session.execute(text('SELECT 1'))
             db_ok = True
-        except Exception:
+        except Exception:  # noqa: S110 - reported as 503 below
             pass
         status = 'ok' if db_ok else 'degraded'
         code = 200 if db_ok else 503
@@ -305,6 +305,11 @@ def _register_metadata(app):
                         "name": "provider-ack",
                         "definition": "POST /api/v1/provider/receipt/{receipt_token}/ack",
                         "documentation": "Acknowledge a delivery receipt.",
+                    },
+                    {
+                        "name": "provider-clinical-note",
+                        "definition": "POST /api/v1/provider/clinical-note",
+                        "documentation": "Submit a spontaneous Clinical Note under a CarePlan. Requires a Provider Access Token, a grant, and the Clinical Note concept in the contract's return_scope.",
                     },
                     {
                         "name": "observations-search",

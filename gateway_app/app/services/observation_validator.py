@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # are rather than quietly accepted into a widened wire format.
 from .response_types import CANONICAL as VALID_RESPONSE_TYPES
 from . import observation_status as _obs_status
+from . import clinical_note as _note
 
 
 class ObservationValidationResult:
@@ -104,6 +105,12 @@ class ObservationValidator:
         # absent status = final). An unknown status is refused, never coerced.
         for _field, _msg in _obs_status.check(obs):
             result.add_error(index, _field, _msg)
+
+        # T-0012: a Clinical Note has its own limits, and no missing-data null.
+        if _note.is_note(obs.get('concept_guid')):
+            for _field, _msg in _note.check(obs):
+                result.add_error(index, _field, _msg)
+            return
 
         # Type-specific validation
         if response_type and 'value' in obs:

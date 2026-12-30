@@ -26,6 +26,7 @@ VALUE_SYSTEM = 'https://plan.pdhc.se/api/v1/lookup/values'
 from .response_types import is_survey, normalise  # noqa: E402
 from . import data_origin as _origin  # noqa: E402
 from . import observation_status as _obs_status  # noqa: E402
+from . import clinical_note as _note  # noqa: E402  (T-0012)
 
 
 def _unit_fields(base, unit_display, unit_code):
@@ -145,8 +146,12 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
     # un-normalised value fell through BOTH decisions below.
     rtype = normalise(raw.get('response_type'))
 
+    is_note = _note.is_note(row.concept_guid)
+    if is_note:
+        name = _note.CONCEPT_NAME
+
     # #489.4: questionnaire/survey answers are not laboratory results.
-    _cat = ('survey', 'Survey') if is_survey(rtype) else ('laboratory', 'Laboratory')
+    _cat = _note.CATEGORY if is_note else ('survey', 'Survey') if is_survey(rtype) else ('laboratory', 'Laboratory')
 
     obs = {
         'resourceType': 'Observation',
@@ -184,6 +189,15 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
         'issued': (row.received_at.isoformat() if row.received_at else None),
     }
 
+    if is_note:
+        # T-0012. After the urn coding: cdr files the row under the first one.
+        obs['code']['coding'] += [
+            {'system': _note.CONCEPT_SYSTEM, 'code': _note.CONCEPT_GUID,
+             'display': name},
+            {'system': _note.LOINC_SYSTEM, 'code': _note.LOINC_CODE,
+             'display': name},
+        ]
+
     # #1054: the provider's own result id, namespaced per provider org.
     # PROVENANCE: cdr matches versions on `id` above, not on this.
     _ident = _obs_status.identifier(getattr(row, 'provider_org_guid', None), raw)
@@ -198,6 +212,8 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
 
     # --- basedOn: ServiceRequest + PlanDefinition ---
     based_on = []
+    if is_note and raw.get('care_plan_guid'):
+        based_on.append({'reference': f"CarePlan/{raw['care_plan_guid']}"})
     if row.service_request_guid:
         based_on.append({
             'reference': f'https://request.pdhc.se/api/v1/service-requests/{row.service_request_guid}',
@@ -254,6 +270,15 @@ def build_fhir_observation(row, sr_contexts=None, contract_scopes=None):
 
     # --- extension: pdhc-specific context ---
     extensions = []
+
+    if is_note:
+        extensions += [
+            {'url': _note.EXT_HEADER,
+             'valueString': raw.get('note_header') or _note.DEFAULT_HEADER},
+            {'url': _note.EXT_ORIGIN,
+             'valueCode': (_note.SPONTANEOUS if _note.is_spontaneous_row(row)
+                           else _note.SCHEDULED)},
+        ]
 
     # Contract reference
     if row.contract_guid:

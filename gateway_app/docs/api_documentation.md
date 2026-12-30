@@ -233,7 +233,52 @@ Body `{"patient_guid", "care_unit_guid", "section", "card_version",
 "questionnaire_response": {"item": [...]}}`. `202 {"receipt_token", "rows"}`.
 Errors: 401 `invalid_service_credentials`, 403 `patient_not_at_unit`, 409
 `card_version_reused`, 422 `validation`, 503 `eps_unavailable`. Details in
-`gateway_technical_guide.md`, "Patient card". The key opens this route only.
+`gateway_technical_guide.md`, "Patient card". The key also opens
+`/patient-tasks` and `/patient/clinical-note`, and nothing else.
+
+### Clinical Note (T-0012)
+
+Concept `00000000-0000-4000-8000-00000000c101`. Text 1–1024 characters and
+`note_header` 1–120 (default `Clinical Note`), both counted after trimming.
+Anything else is `422 VALIDATION_ERROR`. Every note belongs to a CarePlan.
+
+**Scheduled**: use the normal report routes. `value` is the text; `note_header`
+may be sent beside it, but a header set in the plan wins. The CarePlan is taken
+from the ServiceRequest, and a ServiceRequest without one is a 422.
+
+**Spontaneous, provider** (PAT with `write` scope):
+```
+POST /api/v1/provider/clinical-note
+```
+```json
+{"patient_guid": "uuid", "care_plan_guid": "uuid",
+ "service_request_guid": "uuid", "grant_token": "hmac-hex-digest",
+ "text": "...", "note_header": "optional", "recorded_at": "optional"}
+```
+`service_request_guid` + `grant_token` are a grant you already hold for this
+patient; `care_plan_guid` must be the CarePlan that ServiceRequest is based on.
+The contract's `return_scope` must name the concept. A contract with no scope
+does not permit a spontaneous note.
+Errors: 404 `SR_NOT_FOUND`; 403 `SCOPE_VIOLATION`, `CARE_PLAN_MISMATCH`,
+`PATIENT_MISMATCH`, `CONTRACT_MISMATCH`, `CONTRACT_INACTIVE`, `GRANT_*`; 503
+`SERVICE_UNAVAILABLE`.
+
+**Spontaneous, patient** (patientapp.pdhc's service key, as for `/patient-card`):
+```
+POST /api/v1/patient/clinical-note
+```
+```json
+{"patient_guid": "uuid", "care_unit_guid": "uuid", "care_plan_guid": "uuid",
+ "text": "...", "note_header": "optional", "recorded_at": "optional"}
+```
+`care_plan_guid` must be the CarePlan of one of the patient's active tasks.
+Errors: 403 `patient_not_at_unit`, `CARE_PLAN_MISMATCH`; 503 `eps_unavailable`,
+`request_unavailable`.
+
+Both answer `202 {"status", "receipt_guid", "action", "care_plan_guid",
+"note_header", "note_origin"}`. `recorded_at` needs a UTC offset. An identical
+note resent with the same `recorded_at` is `duplicate_ignored`; without
+`recorded_at` every submission is a new note.
 
 ## Error Response Format
 

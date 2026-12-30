@@ -51,6 +51,7 @@ from .sso_service import current_session_id
 from . import data_origin as _origin
 from . import review as _review
 from . import observation_status as _obs_status  # #1054
+from . import clinical_note as _note  # T-0012
 
 logger = logging.getLogger(__name__)
 
@@ -257,6 +258,8 @@ class ReportIngestionService:
                 is_late=is_late, data_origin=report_data_origin,
                 review_required=review_required,
                 patient_org_guid=sr_context.patient_org_guid or None,
+                care_plan_guid=sr_context.care_plan_guid,
+                txn_map=txn_map, scope_result=scope_result,
             )
 
         # ── Step 5b: Extract and enrich observations ──────────────
@@ -291,7 +294,8 @@ class ReportIngestionService:
                 # plans the provider MUST send the correct guid; the
                 # long-term fix is to surface transaction_guids in the
                 # careplan bundle (TODO).
-                enrich_from_transaction_map(obs_list, txn_map)
+                enrich_from_transaction_map(
+                    obs_list, txn_map, care_plan_guid=sr_context.care_plan_guid)
 
                 validation = ObservationValidator.validate_observations(obs_list)
                 # #1014: a per-observation data_origin must be valid too.
@@ -656,7 +660,7 @@ class ReportIngestionService:
         return resp
 
 
-def enrich_from_transaction_map(obs_list, txn_map):
+def enrich_from_transaction_map(obs_list, txn_map, care_plan_guid=None):
     """Overwrite each observation's concept, unit, ranges and scale from the
     ServiceRequest's transaction map, in place (the provider report's Step
     5b; shared with the patient channel, #1072). The client is never the
@@ -667,6 +671,10 @@ def enrich_from_transaction_map(obs_list, txn_map):
     transaction's concept is accepted in place of its transaction_guid, and a
     single-transaction SR takes any observation. An observation matching no
     transaction is left without a concept, which the validator refuses.
+
+    T-0012: a Clinical Note transaction keeps its own concept even when the
+    plan ties it to a goal; the goal's concept would turn the text into a
+    measurement.
     """
     single_txn = (
         next(iter(txn_map.values())) if txn_map and len(txn_map) == 1 else None
@@ -718,6 +726,10 @@ def enrich_from_transaction_map(obs_list, txn_map):
             # Preserve the procedure concept for audit —
             # we stored over obs['concept_guid'] above.
             obs['procedure_concept_guid'] = txn.get('concept_guid')
+            if (_note.is_note(txn.get('concept_guid'))
+                    or _note.is_note(measurement_concept)):
+                _note.stamp(obs, planned_header=txn.get('note_header'),
+                            care_plan_guid=care_plan_guid)
         else:
             # The client is never the authority on the concept.
             for key in ('concept_guid', 'concept_name',
@@ -769,7 +781,9 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
                                   contract_guid, grant_token,
                                   report_payload, status,
                                   is_late=False, data_origin=None,
-                                  review_required=False, patient_org_guid=None):
+                                  review_required=False, patient_org_guid=None,
+                                  care_plan_guid=None, txn_map=None,
+                                  scope_result=None):
     """Store a FHIR QuestionnaireResponse, extracting each item as a
     separate InboundObservation so downstream display and analysis can
     work with individual answers instead of one opaque blob.
@@ -841,6 +855,25 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
                 f'{_review.MAX_LINK_ID} characters when the report is for review',
                 code=_review.REFUSED_LINK_ID, status_code=422,
                 details=[{'linkId': b} for b in bad])
+    # T-0012: Clinical Note answers. All checked before any child is stored;
+    # one bad note refuses the report, as it does in `observations`.
+    note_docs, note_errors = _qr_notes(leaves, txn_map, care_plan_guid)
+    if note_docs or note_errors:
+        code = None
+        if note_errors:
+            code, http, details = 'VALIDATION_ERROR', 422, note_errors
+        elif (scope_result is not None and scope_result.scope_defined
+                and _note.CONCEPT_GUID not in {
+                    c.lower() for c in scope_result.all_permitted_guids}):
+            code, http = 'SCOPE_VIOLATION', 403
+            details = [{'concept_guid': _note.CONCEPT_GUID,
+                        'message': 'Concept not in contract return scope'}]
+        if code:
+            db.session.rollback()
+            _audit_rejection(sr_guid, patient_guid, org_guid, contract_guid,
+                             code, details)
+            raise APIError('The Clinical Note was refused', code=code,
+                           status_code=http, details=details)
     stored_items = []
     for item, group in leaves:
         answers = item.get('answer') or []
@@ -856,6 +889,7 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
                 answer, prefer_code=review_required)
             if value is None:
                 continue
+            note_doc = note_docs.get(id(answer))
 
             # #296: each child is a CdrDeliveryLog. parent_guid is now
             # the parent log's guid (was InboundObservation.guid).
@@ -866,24 +900,25 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
                 patient_guid=patient_guid,
                 service_request_guid=sr_guid,
                 transaction_guid=link_id,
-                concept_guid=concept_code or link_id,
+                concept_guid=(_note.CONCEPT_GUID if note_doc
+                              else concept_code or link_id),
                 contract_guid=contract_guid,
                 provider_org_guid=org_guid,
                 data_origin=data_origin,          # #1014: a PROM answer is PGD
                 received_at=datetime.now(timezone.utc),
-                fhir_observation_json=_qr_child_json(
+                fhir_observation_json={**_qr_child_json(
                     link_id, text, concept_code, concept_display, answer,
                     report_payload.get('questionnaire', ''), parent.guid,
                     value, response_type, group=group,
                     review_required=review_required,
-                    patient_org_guid=patient_org_guid),
+                    patient_org_guid=patient_org_guid), **(note_doc or {})},
                 operator_session_id=current_session_id(),  # X2 #408
                 # Without an item `code` there is no concept, and the row is
                 # stored but not forwarded — EXCEPT a review answer (#1043):
                 # the EPS form's items carry no code by design ("the form
                 # codes nothing"), and an answer that never reaches the CDR
                 # can never be reviewed. It goes keyed by its linkId.
-                status=('pending' if (concept_code or review_required)
+                status=('pending' if (concept_code or review_required or note_doc)
                         else 'skipped'),
             )
             db.session.add(child)
@@ -929,6 +964,34 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
         # an assumption on its side.
         **({'review_required': True} if review_required else {}),
     }
+
+
+def _qr_notes(leaves, txn_map, care_plan_guid):
+    """``({id(answer): note fields}, errors)`` for the Clinical Note answers
+    of a QuestionnaireResponse (T-0012), shared with the patient channel. An
+    item is a note when its code says so or its linkId is a Clinical Note
+    transaction."""
+    docs, errors = {}, []
+    for item, _group in leaves:
+        link_id = item.get('linkId')
+        txn = (txn_map or {}).get(link_id) or {}
+        codes = item.get('code') or []
+        coded = codes[0].get('code') if codes and isinstance(codes[0], dict) else None
+        if not (_note.is_note(coded) or _note.is_note(txn.get('concept_guid'))
+                or _note.is_note(txn.get('goal_concept_guid'))):
+            continue
+        for answer in item.get('answer') or []:
+            if not isinstance(answer, dict):
+                continue
+            doc = {'value': answer.get('valueString')}
+            _note.stamp(doc, planned_header=txn.get('note_header'),
+                        care_plan_guid=care_plan_guid)
+            problems = _note.check(doc)
+            errors += [{'linkId': link_id, 'field': f, 'message': m}
+                       for f, m in problems]
+            if not problems:
+                docs[id(answer)] = doc
+    return docs, errors
 
 
 def _walk_qr_items(items, receipt_guid):
