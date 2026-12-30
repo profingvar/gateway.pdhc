@@ -13,6 +13,7 @@ gateway's own ``inbound_observations`` table; #282 PROXIES it to cdr1
   - Contract-scope filter (find SRs whose contract.requesting_org
     matches the requested org)
   - IPS-spärr filter on returned rows
+  - Clinical Note filter: free text never reaches the analysis phase (T-0022)
   - Audit (observations.read / observations.admin_read)
 
 What gateway no longer does:
@@ -35,6 +36,7 @@ from . import api_bp
 from ..models import ServiceRequestStatus, AuditLog
 from ..extensions import db
 from ..services.sso_service import validate_sso_token, has_analysis_access, scope_org_guids
+from ..services.clinical_note import is_note_resource
 from ..services.contract_scope import ContractScopeService
 from ..services.analyse_client import (
     AnalyseClient, AnalyseRejected, AnalyseUnavailable,
@@ -219,7 +221,10 @@ def list_observations():
         logger.error("analyse unavailable for analyse-pull: %s", e)
         return jsonify({'error': 'analyse unavailable'}), 502
 
-    entries = (bundle or {}).get('entry') or []
+    # T-0022: before anything is counted, so that neither the total, the
+    # audit row nor the spärr warning tells of a note that was dropped.
+    entries = [e for e in (bundle or {}).get('entry') or []
+               if not is_note_resource(e.get('resource'))]
 
     # Spärr Phase 3 — drop rows whose provider source is blocked for
     # that patient. PDL Ch 4 § 4; ticket #206. Single IPS round-trip

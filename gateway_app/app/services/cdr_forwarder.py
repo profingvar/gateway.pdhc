@@ -393,6 +393,8 @@ def _build_payload(log_row):
         # T-0012: checked at ingest, so it holds even when request.pdhc
         # cannot be asked now.
         sr_care_plan_guid = raw.get('care_plan_guid') or sr_care_plan_guid
+        # T-0022: as for a review answer below, which a note no longer is.
+        sr_patient_org_guid = sr_patient_org_guid or raw.get('patient_org_guid') or None
     if _note.is_spontaneous_row(log_row):
         sr_plan_definition_guid = raw.get('plan_definition_guid')
         sr_requesting_org_guid = raw.get('requesting_org_guid')

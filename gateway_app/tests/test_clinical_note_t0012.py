@@ -593,3 +593,165 @@ def test_a_row_with_a_service_request_is_never_spontaneous():
     assert not clinical_note.is_spontaneous_row(row)
     row.service_request_guid = None
     assert clinical_note.is_spontaneous_row(row)
+
+
+# ── T-0022: review marker, ended orders, units ──────────────────────────
+
+def _qr_children():
+    return {r.transaction_guid: r for r in CdrDeliveryLog.query
+            if r.status != 'skipped'}
+
+
+def test_a_patient_form_marks_its_answers_for_review_but_not_the_note(
+        client, app, world):
+    r = client.post(f'/api/v1/patient-tasks/{SR}/report', headers=APP, json={
+        'patient_guid': PATIENT, 'care_unit_guid': UNIT, 'status': 'completed',
+        'report_payload': task_report('form', '2026-12-30T10:00:00+00:00')})
+    assert r.status_code == 201, r.get_json()
+    rows = _qr_children()
+    assert 'review_required' not in rows[TX].fhir_observation_json
+    assert rows[TX].fhir_observation_json['patient_org_guid'] == SR_ORG
+    for other in ('q1', TX2):
+        assert rows[other].fhir_observation_json['review_required'] is True
+    assert cdr_forwarder.run_forwarding_cycle(app) == 3
+    marked = {p['clinical_context']['transaction_guid']:
+              p['clinical_context'].get('review_required') for p in world.ingested}
+    assert marked == {TX: None, 'q1': True, TX2: True}
+
+
+@pytest.mark.parametrize('send', [scheduled, scheduled_patient])
+def test_a_note_sent_as_an_observation_is_not_marked_either(
+        client, app, world, send):
+    world.pat_scopes = 'read,write,patient_generated'
+    assert send(client, review_required=True).status_code in (201, 202)
+    assert 'review_required' not in CdrDeliveryLog.query.one().fhir_observation_json
+    assert 'review_required' not in delivered(app, world)[0]['clinical_context']
+
+
+def provider_review_qr(client):
+    items = [{'linkId': 'q1', 'text': 'Fråga', 'answer': [{'valueString': 'Ja'}]},
+             *qr_item()['item']]
+    return client.post(f'/api/v1/provider/report/{SR}', headers=PROVIDER, json={
+        'grant_token': 'grant', 'status': 'completed', 'review_required': True,
+        'report_payload': {'resourceType': 'QuestionnaireResponse', 'item': items}})
+
+
+def test_a_provider_review_form_does_not_mark_the_note(client, app, world):
+    world.pat_scopes = 'read,write,patient_generated'
+    r = provider_review_qr(client)
+    assert r.status_code == 202, r.get_json()
+    rows = _qr_children()
+    assert 'review_required' not in rows['note'].fhir_observation_json
+    assert rows['q1'].fhir_observation_json['review_required'] is True
+    assert cdr_forwarder.run_forwarding_cycle(app) == 2
+    marked = {p['clinical_context']['transaction_guid']:
+              p['clinical_context'].get('review_required') for p in world.ingested}
+    assert marked == {'note': None, 'q1': True}
+
+
+def _forget_context(db):
+    from app.models import GuidResolutionCache
+    GuidResolutionCache.query.filter_by(source_type='sr_context').delete()
+    db.session.commit()
+
+
+@pytest.mark.parametrize('send', [patient_qr, provider_review_qr])
+def test_an_unmarked_note_keeps_the_patients_org_when_request_is_down(
+        client, app, world, db, send):
+    world.pat_scopes = 'read,write,patient_generated'
+    assert send(client).status_code in (201, 202)
+    _forget_context(db)
+    world.task_ctx_down = True
+    cdr_forwarder.run_forwarding_cycle(app)
+    (note,) = [p for p in world.ingested
+               if p['fhir_resource'].get('valueString') == SECRET_TEXT]
+    assert note['clinical_context']['patient_org_guid'] == SR_ORG
+
+
+def test_a_provider_cannot_state_the_patients_org(client, app, world, db):
+    assert scheduled(client, patient_org_guid=str(uuid.uuid4())).status_code == 202
+    _forget_context(db)
+    world.task_ctx_down = True
+    assert delivered(app, world)[0]['clinical_context']['patient_org_guid'] is None
+
+
+@pytest.mark.parametrize('status', [
+    'completed', 'revoked', 'archived', 'draft', '', None])
+def test_a_provider_note_on_an_ended_order_is_403(client, world, status):
+    world.ctx['status'] = status
+    r = provider(client)
+    assert (r.status_code, r.get_json()['code']) == (403, 'SR_NOT_ACTIVE')
+    assert CdrDeliveryLog.query.count() == 0
+    row = AuditLog.query.filter_by(event_type='clinical_note.rejected').one()
+    assert row.payload_snapshot['rejection_code'] == 'SR_NOT_ACTIVE'
+
+
+def test_an_order_that_ends_after_it_was_cached_is_403(client, world):
+    assert provider(client).status_code == 202
+    world.ctx = {**world.ctx, 'status': 'completed'}
+    r = provider(client)
+    assert (r.status_code, r.get_json()['code']) == (403, 'SR_NOT_ACTIVE')
+    assert CdrDeliveryLog.query.count() == 1
+
+
+def test_a_status_that_cannot_be_confirmed_is_503(client, world):
+    assert provider(client).status_code == 202
+    world.task_ctx_down = True
+    r = provider(client)
+    assert (r.status_code, r.get_json()['code']) == (503, 'SERVICE_UNAVAILABLE')
+    assert CdrDeliveryLog.query.count() == 1
+
+
+@pytest.mark.parametrize('status,code', [
+    ('active', 202), (None, 202), ('completed', 403), ('revoked', 403)])
+def test_the_care_plan_must_be_active_when_its_status_is_known(
+        client, world, status, code):
+    world.ctx['care_plan_status'] = status
+    r = provider(client)
+    assert r.status_code == code
+    if code == 403:
+        assert r.get_json()['code'] == 'CARE_PLAN_NOT_ACTIVE'
+        assert CdrDeliveryLog.query.count() == 0
+
+
+def _form_with_pulse(client, **answer):
+    return client.post(f'/api/v1/patient-tasks/{SR}/report', headers=APP, json={
+        'patient_guid': PATIENT, 'care_unit_guid': UNIT, 'status': 'completed',
+        'report_payload': {'questionnaire_response': {'item': [
+            {'linkId': 'q1', 'answer': [{'valueInteger': 3}]},
+            {'linkId': TX2, 'text': 'Puls', 'answer': [answer]},
+            {'linkId': TX, 'answer': [{'valueString': SECRET_TEXT}]}]}}})
+
+
+@pytest.mark.parametrize('answer', [
+    {'valueDecimal': 72.0}, {'valueQuantity': {'value': 72.0}}])
+@pytest.mark.parametrize('txn,unit,code', [
+    ({'unit': 'slag/min'}, 'slag/min', 'slag/min'),
+    ({'unit': '/min', 'unit_display': 'slag/min'}, 'slag/min', '/min'),
+    ({'unit_code': '/min', 'unit_display': 'slag/min'}, 'slag/min', '/min'),
+    ({'unit_display': 'slag/min'}, 'slag/min', 'slag/min')])
+def test_a_measurement_beside_a_form_keeps_its_unit(
+        client, app, world, answer, txn, unit, code):
+    world.ctx['transactions'][1].update(txn)
+    world.ctx['transactions'][0]['unit'] = 'mmol/L'      # never on the note
+    assert _form_with_pulse(client, **answer).status_code == 201
+    assert cdr_forwarder.run_forwarding_cycle(app) == 3
+    sent = {p['clinical_context']['transaction_guid']: p for p in world.ingested}
+    q = sent[TX2]['fhir_resource']['valueQuantity']
+    assert (q['value'], q['unit'], q['code']) == (72.0, unit, code)
+    assert 'unit' not in sent['q1']['fhir_resource']['valueQuantity']
+    assert sent[TX]['observation']['unit'] is None
+    assert_canonical(sent[TX]['fhir_resource'], 'scheduled')
+
+
+def test_a_transaction_without_a_unit_adds_none(client, world):
+    assert _form_with_pulse(client, valueDecimal=72.0).status_code == 201
+    doc = _qr_children()[TX2].fhir_observation_json
+    assert 'unit' not in doc and 'unit_display' not in doc
+
+
+def test_a_unit_already_on_the_row_is_kept():
+    from app.services.patient_tasks import _add_unit
+    doc = {'unit': 'bpm'}
+    _add_unit(doc, {'unit': '/min', 'unit_display': 'slag/min'})
+    assert doc == {'unit': 'bpm'}

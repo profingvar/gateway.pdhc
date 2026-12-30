@@ -270,7 +270,9 @@ POST /api/v1/provider/clinical-note
 ```
 `service_request_guid` + `grant_token` are a grant you already hold for this
 patient; `care_plan_guid` must be the CarePlan that ServiceRequest is based on.
-Errors: 404 `SR_NOT_FOUND`; 403 `SCOPE_VIOLATION`, `CARE_PLAN_MISMATCH`,
+The ServiceRequest must still be active when the note is sent.
+Errors: 404 `SR_NOT_FOUND`; 403 `SR_NOT_ACTIVE`, `CARE_PLAN_NOT_ACTIVE`,
+`SCOPE_VIOLATION`, `CARE_PLAN_MISMATCH`,
 `PATIENT_MISMATCH`, `CONTRACT_MISMATCH`, `CONTRACT_INACTIVE`, `GRANT_*`; 503
 `SERVICE_UNAVAILABLE`.
 

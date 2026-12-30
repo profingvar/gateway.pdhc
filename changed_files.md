@@ -362,3 +362,14 @@ false for 11 files; a hand survey cannot be the gate here.
 ## 2026-12-30 — T-0021: a resent patient task is stored once (test only)
 - gateway_app/tests/test_clinical_note_t0012.py
 - changed_files.md
+
+## 2026-12-30 — T-0022: Clinical Note review findings 1, 3, 5 and the T-0020 missing unit
+- gateway_app/app/api/observations.py — Clinical Notes dropped from the analysis Bundle, before total, audit and spärr counts
+- gateway_app/app/services/clinical_note.py — is_note_resource; submit_provider requires an active ServiceRequest (and CarePlan, when its status is given); a client's patient_org_guid is dropped from a note
+- gateway_app/app/services/sr_context.py — fetch(fresh=True) skips the cache; care_plan_status
+- gateway_app/app/services/patient_tasks.py — no review marker on a note (form or observation); the transaction's unit on a form's measurement
+- gateway_app/app/services/report_ingestion.py — no review marker on a note; the note keeps patient_org_guid
+- gateway_app/app/services/cdr_forwarder.py — a note's stored patient_org_guid is used when request.pdhc cannot be asked
+- gateway_app/docs/api_documentation.md — SR_NOT_ACTIVE, CARE_PLAN_NOT_ACTIVE
+- gateway_app/tests/test_clinical_note_t0012.py, gateway_app/tests/test_observations_endpoint.py
+- changed_files.md

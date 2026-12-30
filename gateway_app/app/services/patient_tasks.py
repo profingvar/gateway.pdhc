@@ -15,8 +15,8 @@ the provider chain:
 
 Answers are stored as the provider report stores them — the same enrichment
 from the transaction map, the same OUT_OF_SCALE rule, the same QR extraction —
-but every row is ``data_origin = patient_generated``, ``review_required``,
-carries the ServiceRequest's ``patient_org_guid`` and names the patient as
+but every row is ``data_origin = patient_generated``, ``review_required``
+(except a Clinical Note, T-0022), carries the ServiceRequest's ``patient_org_guid`` and names the patient as
 performer. Contract and provider organisation stay NULL; the forwarder
 recognises such a row as a "patient task row" (``is_patient_task_row``).
 """
@@ -31,6 +31,7 @@ from flask import current_app, request as flask_request
 from ..errors import APIError
 from ..extensions import db
 from ..models import AuditLog, CdrDeliveryLog
+from . import clinical_note as _note
 from . import data_origin as _origin
 from . import observation_status as _obs_status
 from . import review as _review
@@ -322,11 +323,13 @@ def report(sr_guid, body):
             'delivery_status': delivery_status}, 201
 
 
-def _row_markers(patient_org_guid, sr_guid):
+def _row_markers(patient_org_guid, sr_guid, *, review_required):
     """What every stored task answer carries in its own JSON. The forwarder
-    builds the CDR context from the row alone."""
+    builds the CDR context from the row alone. ``review_required`` is left out,
+    not false, for a Clinical Note (T-0022): it is signed in the dashboard,
+    never endorsed in the CDR's EPS review queue."""
     return {
-        'review_required': True,
+        **({'review_required': True} if review_required else {}),
         'patient_org_guid': patient_org_guid,
         'performer': PERFORMER_PATIENT,
         'patient_task': True,
@@ -372,7 +375,9 @@ def _store_observations(obs_in, *, sr_guid, patient_guid, patient_org_guid,
                     service_request_guid=sr_guid, dedup_key=dedup_key).first():
                 continue
             seen.add(dedup_key)
-        doc = dict(obs, **_row_markers(patient_org_guid, sr_guid))
+        doc = dict(obs, **_row_markers(
+            patient_org_guid, sr_guid,
+            review_required=not _note.is_note(obs.get('concept_guid'))))
         row = CdrDeliveryLog(
             patient_guid=patient_guid,
             service_request_guid=sr_guid,
@@ -401,6 +406,19 @@ def _measurement(txn):
     if txn.get('goal_concept_guid'):
         return txn['goal_concept_guid'], txn.get('goal_concept_name') or ''
     return txn.get('concept_guid') or '', txn.get('concept_name') or ''
+
+
+def _add_unit(doc, txn):
+    """The transaction's unit on an answer that has none (T-0020), under the
+    keys ``enrich_from_transaction_map`` writes and the builder reads: ``unit``
+    is the code, ``unit_display`` the label."""
+    if doc.get('unit') or doc.get('unit_display'):
+        return
+    unit = txn.get('unit') or txn.get('unit_code')
+    if unit:
+        doc['unit'] = unit
+    if txn.get('unit_display'):
+        doc['unit_display'] = txn['unit_display']
 
 
 def _store_questionnaire_response(qr_in, *, sr_guid, patient_guid,
@@ -495,15 +513,18 @@ def _store_questionnaire_response(qr_in, *, sr_guid, patient_guid,
         if not concept_guid and txn:
             concept_guid, name = _measurement(txn)
             concept_display = name or concept_display
+        note_doc = note_docs.get(id(answer))
         doc = _qr_child_json(
             link_id, text, concept_code, concept_display, answer,
             qr.get('questionnaire', ''), parent.guid, value, rtype, group=group,
-            review_required=True, patient_org_guid=patient_org_guid)
-        doc.update(_row_markers(patient_org_guid, sr_guid))
-        note_doc = note_docs.get(id(answer))
+            review_required=not note_doc, patient_org_guid=patient_org_guid)
+        doc.update(_row_markers(patient_org_guid, sr_guid,
+                                review_required=not note_doc))
         if note_doc:
             doc.update(note_doc)
             concept_guid = note_doc['concept_guid']
+        else:
+            _add_unit(doc, txn)
         child = CdrDeliveryLog(
             patient_guid=patient_guid,
             service_request_guid=sr_guid,

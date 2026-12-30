@@ -63,6 +63,26 @@ def is_note(concept_guid) -> bool:
     return isinstance(concept_guid, str) and concept_guid.lower() == CONCEPT_GUID
 
 
+def _codings(concept):
+    """The codings of a CodeableConcept, or of a list of them."""
+    for c in concept if isinstance(concept, list) else [concept]:
+        for coding in (c.get('coding') if isinstance(c, dict) else None) or []:
+            if isinstance(coding, dict):
+                yield coding
+
+
+def is_note_resource(resource) -> bool:
+    """True when a FHIR resource carries ANY Clinical Note marker: the concept,
+    the LOINC code or the category (T-0022). One is enough, whatever its
+    coding system says: this keeps free text out of analysis."""
+    if not isinstance(resource, dict):
+        return False
+    return (any(is_note(c.get('code')) or c.get('code') == LOINC_CODE
+                for c in _codings(resource.get('code')))
+            or any(c.get('code') == CATEGORY[0]
+                   for c in _codings(resource.get('category'))))
+
+
 def permitted_by(scope) -> bool:
     """True only when the contract's return_scope names the concept. A missing
     or undefined scope permits other concepts, never a note (Martin's rule:
@@ -110,8 +130,10 @@ def stamp(obs, *, planned_header=None, care_plan_guid=None):
         obs['note_header'] = planned_header
     obs['care_plan_guid'] = care_plan_guid or None
     # A text has none of these, whatever goal the plan ties it to.
+    # The last two are the gateway's to say; the forwarder reads them.
     for key in ('unit', 'unit_display', 'range_min', 'range_max',
-                'scale_min', 'scale_max'):
+                'scale_min', 'scale_max', 'patient_org_guid',
+                'review_required'):
         obs.pop(key, None)
 
 
@@ -238,6 +260,17 @@ def submit_provider(body):
     contract_guid = grant.contract_guid
     if body.get('contract_guid') and body['contract_guid'] != contract_guid:
         raise refuse('Contract GUID does not match grant', 'CONTRACT_MISMATCH', 403)
+    # T-0022: a grant outlives the order it was issued for. Asked anew, because
+    # the cached context may be from before the order ended.
+    ctx = SRContextService.fetch(sr_guid, fresh=True)
+    if not ctx.found:
+        raise refuse('request.pdhc could not confirm that the ServiceRequest is '
+                     'active. Nothing was stored; retry.',
+                     'SERVICE_UNAVAILABLE', 503)
+    if ctx.status != 'active':
+        raise refuse('The ServiceRequest is not active', 'SR_NOT_ACTIVE', 403)
+    if ctx.care_plan_status and ctx.care_plan_status != 'active':
+        raise refuse('The CarePlan is not active', 'CARE_PLAN_NOT_ACTIVE', 403)
     # After the grant, so that only its holder learns whether a guess was right.
     if not ctx.care_plan_guid or ctx.care_plan_guid != note['care_plan_guid']:
         raise refuse('The CarePlan is not the one the ServiceRequest is based on',

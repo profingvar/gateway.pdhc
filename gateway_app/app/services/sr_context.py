@@ -108,6 +108,12 @@ class SRContextResult:
         return self._data.get('care_plan_guid') or ''
 
     @property
+    def care_plan_status(self):
+        """The CarePlan's own status, or '' when request.pdhc does not say
+        (it does not as of T-0022)."""
+        return self._data.get('care_plan_status') or ''
+
+    @property
     def patient_org_guid(self):
         """The patient's organisation as request.pdhc recorded it on the
         ServiceRequest (2026-11-20), or ''. cdr scopes reads on it (Rule 24),
@@ -141,8 +147,9 @@ class SRContextService:
     """Fetches SR context from request.pdhc internal API."""
 
     @staticmethod
-    def fetch(service_request_guid):
-        """Fetch SR context, using cache when available.
+    def fetch(service_request_guid, *, fresh=False):
+        """Fetch SR context, using cache when available. ``fresh`` skips the
+        cache (and renews it), for a decision on the SR's current status.
 
         Returns:
             SRContextResult
@@ -151,7 +158,7 @@ class SRContextService:
             return SRContextResult(found=False, error='Missing service_request_guid')
 
         # Check cache
-        cached = _get_cached(service_request_guid)
+        cached = None if fresh else _get_cached(service_request_guid)
         if cached is not None:
             return SRContextResult(found=True, data=cached)
 

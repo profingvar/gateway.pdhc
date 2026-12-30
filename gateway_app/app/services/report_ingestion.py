@@ -952,8 +952,12 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
                     link_id, text, concept_code, concept_display, answer,
                     report_payload.get('questionnaire', ''), parent.guid,
                     value, response_type, group=group,
-                    review_required=review_required,
-                    patient_org_guid=patient_org_guid), **(note_doc or {})},
+                    # T-0022: a note is signed in the dashboard, never
+                    # endorsed in the CDR's EPS review queue.
+                    review_required=review_required and not note_doc,
+                    patient_org_guid=patient_org_guid),
+                    **({**note_doc, 'patient_org_guid': patient_org_guid}
+                       if note_doc else {})},
                 operator_session_id=current_session_id(),  # X2 #408
                 # Without an item `code` there is no concept, and the row is
                 # stored but not forwarded — EXCEPT a review answer (#1043):

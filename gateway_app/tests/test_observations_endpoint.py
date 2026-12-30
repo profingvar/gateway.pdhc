@@ -1,3 +1,4 @@
+# ruff: noqa: S101 - pytest asserts
 """Tests for GET /api/v1/observations?organization=<guid>.
 
 Covers:
@@ -460,3 +461,83 @@ class TestCdrProxyBehaviour:
         # obs-A was the only match, and it is now spärrad → empty bundle.
         assert bundle['total'] == 0
         assert bundle['entry'] == []
+
+
+# ── T-0022: Clinical Notes never reach the analysis phase ─────────────
+
+NOTE = '00000000-0000-4000-8000-00000000c101'
+
+
+def _obs(oid, code=None, category=None, patient=PATIENT_1):
+    return {'resource': {
+        'resourceType': 'Observation', 'id': oid, 'valueString': 'synthetic',
+        'subject': {'reference': f'Patient/{patient}'},
+        'performer': [{'identifier': {'value': PROV_ORG}}],
+        **({'code': {'coding': code}} if code is not None else {}),
+        **({'category': category} if category is not None else {})}}
+
+
+NOTE_ENTRIES = [
+    _obs('concept', code=[{'system': 'urn:pdhc:concept', 'code': NOTE}]),
+    _obs('concept-upper', code=[{'system': 'urn:pdhc:concept', 'code': NOTE.upper()}]),
+    _obs('concept-second', code=[{'system': 'urn:pdhc:concept', 'code': 'x'},
+                                 {'system': 'https://plan.pdhc.se/concepts',
+                                  'code': NOTE}]),
+    _obs('loinc', code=[{'system': 'http://loinc.org', 'code': '34109-9'}]),
+    _obs('category', category=[{'coding': [{'code': 'laboratory'}]},
+                               {'coding': [{'code': 'clinical-note'}]}]),
+    _obs('category-object', category={'coding': [{'code': 'clinical-note'}]}),
+]
+KEPT = [_obs('lab', code=[{'system': 'http://loinc.org', 'code': '8867-4'}],
+             category=[{'coding': [{'code': 'laboratory'}]}]),
+        _obs('bare'), _obs('odd', code=[None], category=['x'])]
+
+
+def _get_bundle(client, entries):
+    bundle = {'resourceType': 'Bundle', 'type': 'searchset',
+              'total': len(entries), 'entry': entries}
+    with patch('app.api.observations.validate_sso_token',
+               return_value=_blob([ORG_A])), _patch_parties(), \
+         patch('app.api.observations.AnalyseClient.search_observations',
+               return_value=bundle):
+        r = client.get(f'/api/v1/observations?organization={ORG_A}',
+                       headers={'Authorization': 'Bearer t'})
+    assert r.status_code == 200
+    return r
+
+
+@pytest.mark.parametrize('note', NOTE_ENTRIES, ids=lambda e: e['resource']['id'])
+def test_a_note_is_dropped_on_any_one_marker(client, db, note):
+    _seed(db)
+    body = _get_bundle(client, [KEPT[0], note, *KEPT[1:]]).get_json()
+    assert [e['resource']['id'] for e in body['entry']] == ['lab', 'bare', 'odd']
+    assert body['total'] == 3
+
+
+def test_only_notes_gives_an_empty_bundle(client, db):
+    _seed(db)
+    body = _get_bundle(client, NOTE_ENTRIES).get_json()
+    assert body['entry'] == [] and body['total'] == 0
+
+
+def test_a_withheld_note_is_not_counted_in_the_sparr_warning(client, db):
+    _seed(db)
+
+    def unknown_state(guids, unknown=None):
+        unknown.update({g: 'unreachable' for g in guids})
+        return {}
+    with patch('app.api.observations.fetch_blocks_for_patients',
+               side_effect=unknown_state):
+        body = _get_bundle(client, [KEPT[0], NOTE_ENTRIES[0]]).get_json()
+    assert body['total'] == 0
+    assert body['warnings'][0]['entries_withheld'] == 1
+
+
+def test_what_the_gateway_builds_for_a_note_is_recognised():
+    from app.services.clinical_note import is_note_resource
+    from app.services.fhir_observation_builder import build_fhir_observation
+    row = CdrDeliveryLog(guid=str(uuid.uuid4()), patient_guid=PATIENT_1,
+                         concept_guid=NOTE, fhir_observation_json={'value': 'x'})
+    assert is_note_resource(build_fhir_observation(row))
+    row.concept_guid = str(uuid.uuid4())
+    assert not is_note_resource(build_fhir_observation(row))
