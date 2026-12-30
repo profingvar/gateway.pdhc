@@ -358,3 +358,7 @@ false for 11 files; a hand survey cannot be the gate here.
 - /Users/martiningvar/T7_sidewinder/gateway.pdhc/progress.md, changed_files.md — #1072
 
 - 2026-12-04 #1028 (phase 4 of #1015): EPS_* only - the IPS_* environment fallback is removed; fallback tests flipped to "never read"; .env.example note
+
+## 2026-12-30 — T-0021: a resent patient task is stored once (test only)
+- gateway_app/tests/test_clinical_note_t0012.py
+- changed_files.md

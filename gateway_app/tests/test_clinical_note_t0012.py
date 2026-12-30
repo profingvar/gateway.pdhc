@@ -1,3 +1,4 @@
+# ruff: noqa: S101, S105 - pytest asserts; the "secret" is synthetic text
 """T-0012 — Clinical Note: scheduled reports, both spontaneous endpoints, and
 what cdr1 receives. The real routes and the real forwarder run; only outbound
 HTTP is faked. Synthetic data only."""
@@ -501,6 +502,58 @@ def test_a_resend_with_recorded_at_is_one_note(client, app, world, send):
     assert (first['action'], again['action']) == ('created', 'duplicate_ignored')
     assert first['receipt_guid'] == again['receipt_guid']
     assert delivered(app, world)[1]['effectiveDateTime'] == at
+
+
+def task_report(kind, at):
+    """What patientapp.pdhc sends for one task (T-0020/T-0021): a form with the
+    pulse and the note beside it, or the two as observations."""
+    if kind == 'form':
+        return {'questionnaire_response': {
+            'resourceType': 'QuestionnaireResponse', 'status': 'completed',
+            'questionnaire': 'https://forms.pdhc.se/Questionnaire/paid-5|1.0.0',
+            'subject': {'reference': f'Patient/{PATIENT}'}, 'authored': at,
+            'item': [
+                {'linkId': 'q1', 'text': 'Fråga', 'answer': [
+                    {'valueCoding': {'code': '1', 'display': 'Ja'}}]},
+                {'linkId': TX2, 'text': 'Puls', 'answer': [
+                    {'valueQuantity': {'value': 72, 'unit': '/min'}}]},
+                {'linkId': TX, 'text': 'Veckan',
+                 'code': [{'system': 'https://plan.pdhc.se/concepts', 'code': NOTE,
+                           'display': 'Clinical Note'}],
+                 'answer': [{'valueString': SECRET_TEXT}]}]}}
+    return {'observations': [
+        {'transaction_guid': TX2, 'value': 72, 'recorded_at': at},
+        {'transaction_guid': TX, 'value': SECRET_TEXT, 'recorded_at': at,
+         'note_header': 'Veckan', 'care_plan_guid': PLAN}]}
+
+
+@pytest.mark.parametrize('kind,delivered_rows', [('form', 3), ('observations', 2)])
+def test_a_resent_patient_task_is_stored_once(client, app, world, kind, delivered_rows):
+    """T-0021: patientapp repeats the first attempt's time, so the resend is
+    the same payload. With a new time it would be a second report."""
+    def post(at):
+        return client.post(f'/api/v1/patient-tasks/{SR}/report', headers=APP, json={
+            'patient_guid': PATIENT, 'care_unit_guid': UNIT, 'status': 'completed',
+            'report_payload': task_report(kind, at)})
+
+    first = post('2026-12-30T10:00:00+00:00')
+    assert first.status_code == 201, first.get_json()
+    rows = CdrDeliveryLog.query.count()
+    again = post('2026-12-30T10:00:00+00:00')
+    assert again.status_code == 200
+    assert again.get_json()['action'] == 'duplicate_ignored'
+    assert again.get_json()['receipt_guid'] == first.get_json()['receipt_guid']
+    assert CdrDeliveryLog.query.count() == rows
+    assert cdr_forwarder.run_forwarding_cycle(app) == delivered_rows
+    notes = [p for p in world.ingested
+             if p['fhir_resource'].get('valueString') == SECRET_TEXT]
+    assert len(world.ingested) == delivered_rows and len(notes) == 1
+
+    # and sent once more after the first copy has reached the cdr
+    assert post('2026-12-30T10:00:00+00:00').get_json()['action'] == 'duplicate_ignored'
+    assert cdr_forwarder.run_forwarding_cycle(app) == 0
+    assert post('2026-12-30T10:05:00+00:00').status_code == 201
+    assert CdrDeliveryLog.query.count() == 2 * rows
 
 
 @pytest.mark.parametrize('send', SPONTANEOUS)
