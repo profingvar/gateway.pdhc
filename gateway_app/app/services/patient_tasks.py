@@ -37,9 +37,9 @@ from . import observation_status as _obs_status
 from . import review as _review
 from .ips_client import EpsUnavailable, patient_listed_at_unit
 from .observation_validator import ObservationValidator
-from .report_ingestion import (_add_unit, _extract_qr_answer, _qr_child_json,
-                               _walk_qr_items, enrich_from_transaction_map,
-                               _qr_notes, split_out_of_scale)
+from .report_ingestion import (_add_quantity_unit, _add_unit, _extract_qr_answer,
+                               _qr_child_json, _qr_notes, _walk_qr_items,
+                               enrich_from_transaction_map, split_out_of_scale)
 from .sr_context import SRContextService
 from .sso_service import current_session_id, outbound_session_headers
 
@@ -510,7 +510,10 @@ def _store_questionnaire_response(qr_in, *, sr_guid, patient_guid,
         if note_doc:
             doc.update(note_doc)
             concept_guid = note_doc['concept_guid']
-        else:
+        elif rtype == 'numeric':
+            # T-0034: the patient's own unit, else the order's. Never on a
+            # note or on an answer that is not a number.
+            _add_quantity_unit(doc, answer)
             _add_unit(doc, txn)
         child = CdrDeliveryLog(
             patient_guid=patient_guid,

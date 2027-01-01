@@ -177,7 +177,8 @@ The patient routes have no provider contract and are not affected.
 (label) and `code` of its own `valueQuantity`. If it states neither, it gets
 the unit of the ServiceRequest transaction whose `transaction_guid` is the
 item's `linkId`. Without either, no unit is added. A Clinical Note and an
-answer that is not a number never get a unit.
+answer that is not a number never get a unit. The same holds for a
+`questionnaire_response` sent to `/patient-tasks/<sr>/report` (T-0034).
 
 ---
 

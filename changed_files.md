@@ -393,3 +393,9 @@ false for 11 files; a hand survey cannot be the gate here.
 - gateway_app/docs/api_documentation.md
 - gateway_app/tests/test_clinical_note_t0012.py
 - changed_files.md
+
+## 2027-01-01 — T-0034: a patient's stated unit is kept on a task form's measurement
+- gateway_app/app/services/patient_tasks.py — a numeric answer keeps the unit on its own valueQuantity, else gets the order transaction's; never a Clinical Note or a non-numeric answer
+- gateway_app/docs/api_documentation.md
+- gateway_app/tests/test_patient_units_t0034.py (NEW)
+- changed_files.md
