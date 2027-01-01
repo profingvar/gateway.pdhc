@@ -37,6 +37,7 @@ back-compat read; canonical `provider_org_guid` wins when both are
 sent (#294 RFC plan §4 / #301).
 """
 import logging
+import uuid
 from datetime import datetime, timezone
 from flask import g, current_app, request as flask_request
 from ..models import AuditLog, CdrDeliveryLog
@@ -899,23 +900,25 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
     # T-0012: Clinical Note answers. All checked before any child is stored;
     # one bad note refuses the report, as it does in `observations`.
     note_docs, note_errors = _qr_notes(leaves, txn_map, care_plan_guid)
-    if note_docs or note_errors:
-        code = None
-        if note_errors:
-            code, http, details = 'VALIDATION_ERROR', 422, note_errors
-        elif not _note.permitted_by(scope_result):
-            # The whole report: the stored questionnaire holds every answer,
-            # so it cannot be kept without the note.
-            code, http = 'SCOPE_VIOLATION', 403
-            details = [{'concept_guid': _note.CONCEPT_GUID,
-                        'message': 'The contract does not name Clinical Note '
-                                   'in its return scope'}]
-        if code:
-            db.session.rollback()
-            _audit_rejection(sr_guid, patient_guid, org_guid, contract_guid,
-                             code, details)
-            raise APIError('The Clinical Note was refused', code=code,
-                           status_code=http, details=details)
+    if note_errors:
+        db.session.rollback()
+        _audit_rejection(sr_guid, patient_guid, org_guid, contract_guid,
+                         'VALIDATION_ERROR', note_errors)
+        raise APIError('The Clinical Note was refused', code='VALIDATION_ERROR',
+                       status_code=422, details=note_errors)
+    # T-0017: the contract's return_scope. One refused concept refuses the
+    # whole report: the stored questionnaire holds every answer, so it cannot
+    # be kept without the refused one.
+    refused = _qr_scope_refusals(leaves, note_docs, scope_result,
+                                 review_required)
+    if refused:
+        db.session.rollback()
+        _audit_rejection(sr_guid, patient_guid, org_guid, contract_guid,
+                         'SCOPE_VIOLATION', refused)
+        raise APIError(
+            'The questionnaire answers concepts outside the contract return '
+            'scope; nothing was stored', code='SCOPE_VIOLATION',
+            status_code=403, details=refused)
     stored_items = []
     for item, group in leaves:
         answers = item.get('answer') or []
@@ -970,6 +973,7 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
             db.session.add(child)
             db.session.flush()
             stored_items.append(child)
+    not_forwarded = sum(c.status == 'skipped' for c in stored_items)
 
     audit = AuditLog(
         event_type='report.received',
@@ -985,6 +989,7 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
             'response_type': 'QuestionnaireResponse',
             'questionnaire': report_payload.get('questionnaire', ''),
             'items_extracted': len(stored_items),
+            'items_not_forwarded': not_forwarded,
             'review_required': bool(review_required),
             'status': status,
             'payload_hash': payload_hash,
@@ -1004,12 +1009,64 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
         'service_request_guid': sr_guid,
         'response_type': 'QuestionnaireResponse',
         'items_extracted': len(stored_items),
+        # T-0017: answers without a concept code, stored here only.
+        'items_not_forwarded': not_forwarded,
         'is_late': is_late,
         'action': 'created',
         # #1043: said back to the submitter, so "stored for review" is never
         # an assumption on its side.
         **({'review_required': True} if review_required else {}),
     }
+
+
+def _qr_scope_refusals(leaves, note_docs, scope_result, review_required):
+    """One entry per answered item whose concept the contract does not permit
+    (T-0017). Same rule as `observations`: a contract that defines no scope
+    permits every concept except a Clinical Note, which must be named.
+
+    The concept checked is the one the answer would be forwarded under:
+
+    * the item's code. It must be a concept GUID in the scope; a LOINC code or
+      a plan reference number is not one, and is refused.
+    * without a code, a review answer (#1043) goes under its linkId. The EPS
+      form's linkIds (`allergy.status`) are not concepts and pass; a GUID
+      there is checked, or the review flag would be a way round the contract.
+    * any other answer without a code names no concept and is never forwarded,
+      so there is nothing to check.
+
+    The entries name the item and never its text or answer.
+    """
+    enforced = scope_result is None or scope_result.scope_defined
+    permitted = scope_result.all_permitted_guids if scope_result else set()
+    refused = []
+    for item, _group in leaves:
+        link_id = item.get('linkId')
+        if any(id(a) in note_docs for a in item['answer']):
+            if _note.permitted_by(scope_result):
+                continue
+            concept = _note.CONCEPT_GUID
+            message = ('The contract does not name Clinical Note in its '
+                       'return scope')
+        else:
+            codes = item.get('code') or []
+            concept = codes[0].get('code') if codes else None
+            if not concept and review_required and _is_guid(link_id):
+                concept = link_id
+            if not enforced or not concept or (
+                    isinstance(concept, str) and concept in permitted):
+                continue
+            message = 'Concept not in contract return scope'
+        refused.append({'linkId': link_id, 'code': 'SCOPE_VIOLATION',
+                        'concept_guid': concept, 'message': message})
+    return refused
+
+
+def _is_guid(value):
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
 
 
 def _qr_notes(leaves, txn_map, care_plan_guid):
@@ -1225,7 +1282,6 @@ def _send_receipt(sr_guid, patient_guid, org_guid, contract_guid,
     """
     try:
         from .push_service import PushService
-        import uuid
 
         pat = getattr(g, 'pat_result', None)
         if not pat:

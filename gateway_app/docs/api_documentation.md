@@ -142,7 +142,36 @@ the ServiceRequest's lifecycle (`in-progress` / `completed`).
 | 403 | GRANT_EXPIRED | Grant token expired |
 | 422 | VALIDATION_ERROR | Observation validation failed (details array) |
 | 422 | VALIDATION_ERROR | …including an unknown observation `status`, a malformed `result_id`, or a correction without `result_id` (#1054) |
+| 403 | SCOPE_VIOLATION | Concepts outside the contract's `return_scope` (see `details`): no observation was left to accept, an obligatory concept is missing on `completed`, or a `QuestionnaireResponse` answers such a concept |
 | 409 | STATUS_TRANSITION_REFUSED | Every observation conflicts with a result already reported (#1054); see `details` |
+
+#### `QuestionnaireResponse` reports and the contract scope (T-0017)
+
+`report_payload` may be a FHIR `QuestionnaireResponse` instead of
+`observations`. If the contract defines a scope, every answered item, nested
+ones too, is checked against `return_scope` before anything is stored:
+
+| Answered item | What happens |
+|---|---|
+| `item.code[0].code` is a concept GUID in `return_scope` | stored and forwarded |
+| `item.code[0].code` is anything else, including a LOINC code or a plan reference number | **the whole report is refused**, 403 `SCOPE_VIOLATION` |
+| no code, ordinary form | stored, never forwarded to the CDR; not checked, because it names no concept. Counted in `items_not_forwarded` in the 202 answer |
+| no code, report for EPS review (#1043) | forwarded for review under its `linkId`. Form keys such as `allergy.status` are not concepts and pass; a `linkId` that is a GUID must be in `return_scope` |
+| code, report for EPS review | checked like any other code |
+| Clinical Note | must be named, even if the contract defines no scope (see below) |
+
+The report is refused whole, not partly as with `observations`, because the
+stored questionnaire holds every answer. Nothing is stored, the refusal is
+audited as `report.rejected`, and `details` has one entry per refused item,
+without its text or answer:
+```json
+{"linkId": "q2", "code": "SCOPE_VIOLATION", "concept_guid": "uuid",
+ "message": "Concept not in contract return scope"}
+```
+A contract that defines no scope permits every concept except a Clinical Note,
+as for `observations`. Obligatory concepts are **not** required of a
+`completed` questionnaire: it does not close the ServiceRequest.
+The patient routes have no provider contract and are not affected.
 
 ---
 

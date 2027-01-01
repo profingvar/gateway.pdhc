@@ -143,6 +143,9 @@ item. Since #1043:
 - **A child without an item `code` is stored `skipped` and not forwarded**
   (unchanged), **except for a review report**, whose children are forwarded
   keyed by their `linkId`.
+- **The contract's `return_scope` is enforced (T-0017)** on the concept each
+  answer would be forwarded under; one refused item refuses the report. Rules:
+  `api_documentation.md`, "QuestionnaireResponse reports and the contract scope".
 
 **Review.** A patient's answers to the EPS form must be approved by care
 before they reach the patient summary (`plans/patient_app_contract.md` s3.2).

@@ -373,3 +373,9 @@ false for 11 files; a hand survey cannot be the gate here.
 - gateway_app/docs/api_documentation.md — SR_NOT_ACTIVE, CARE_PLAN_NOT_ACTIVE
 - gateway_app/tests/test_clinical_note_t0012.py, gateway_app/tests/test_observations_endpoint.py
 - changed_files.md
+
+## 2027-01-01 — T-0017: contract scope check for provider QuestionnaireResponse reports
+- gateway_app/app/services/report_ingestion.py — every coded answer, and a review answer keyed by a GUID linkId, must be in the contract's return_scope; otherwise the whole report is refused (403 SCOPE_VIOLATION, audited). items_not_forwarded in the answer and the audit row
+- gateway_app/docs/api_documentation.md, gateway_app/docs/gateway_technical_guide.md
+- gateway_app/tests/test_qr_contract_scope_t0017.py (NEW)
+- changed_files.md
