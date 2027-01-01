@@ -37,7 +37,7 @@ from . import observation_status as _obs_status
 from . import review as _review
 from .ips_client import EpsUnavailable, patient_listed_at_unit
 from .observation_validator import ObservationValidator
-from .report_ingestion import (_extract_qr_answer, _qr_child_json,
+from .report_ingestion import (_add_unit, _extract_qr_answer, _qr_child_json,
                                _walk_qr_items, enrich_from_transaction_map,
                                _qr_notes, split_out_of_scale)
 from .sr_context import SRContextService
@@ -406,19 +406,6 @@ def _measurement(txn):
     if txn.get('goal_concept_guid'):
         return txn['goal_concept_guid'], txn.get('goal_concept_name') or ''
     return txn.get('concept_guid') or '', txn.get('concept_name') or ''
-
-
-def _add_unit(doc, txn):
-    """The transaction's unit on an answer that has none (T-0020), under the
-    keys ``enrich_from_transaction_map`` writes and the builder reads: ``unit``
-    is the code, ``unit_display`` the label."""
-    if doc.get('unit') or doc.get('unit_display'):
-        return
-    unit = txn.get('unit') or txn.get('unit_code')
-    if unit:
-        doc['unit'] = unit
-    if txn.get('unit_display'):
-        doc['unit_display'] = txn['unit_display']
 
 
 def _store_questionnaire_response(qr_in, *, sr_guid, patient_guid,

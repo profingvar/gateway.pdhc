@@ -173,6 +173,12 @@ as for `observations`. Obligatory concepts are **not** required of a
 `completed` questionnaire: it does not close the ServiceRequest.
 The patient routes have no provider contract and are not affected.
 
+**Units (T-0029).** A numeric answer is stored and forwarded with the `unit`
+(label) and `code` of its own `valueQuantity`. If it states neither, it gets
+the unit of the ServiceRequest transaction whose `transaction_guid` is the
+item's `linkId`. Without either, no unit is added. A Clinical Note and an
+answer that is not a number never get a unit.
+
 ---
 
 ### Provider Feed

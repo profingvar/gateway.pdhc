@@ -379,3 +379,10 @@ false for 11 files; a hand survey cannot be the gate here.
 - gateway_app/docs/api_documentation.md, gateway_app/docs/gateway_technical_guide.md
 - gateway_app/tests/test_qr_contract_scope_t0017.py (NEW)
 - changed_files.md
+
+## 2027-01-01 — T-0029: units on provider QuestionnaireResponse measurements
+- gateway_app/app/services/report_ingestion.py — a numeric answer keeps the unit on its own valueQuantity, else gets the order transaction's; never a Clinical Note or a non-numeric answer. _add_unit moved here from patient_tasks.py
+- gateway_app/app/services/patient_tasks.py — imports _add_unit; behaviour unchanged
+- gateway_app/docs/api_documentation.md
+- gateway_app/tests/test_qr_units_t0029.py (NEW)
+- changed_files.md

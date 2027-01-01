@@ -935,6 +935,21 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
             if value is None:
                 continue
             note_doc = note_docs.get(id(answer))
+            doc = _qr_child_json(
+                link_id, text, concept_code, concept_display, answer,
+                report_payload.get('questionnaire', ''), parent.guid,
+                value, response_type, group=group,
+                # T-0022: a note is signed in the dashboard, never
+                # endorsed in the CDR's EPS review queue.
+                review_required=review_required and not note_doc,
+                patient_org_guid=patient_org_guid)
+            if note_doc:
+                doc.update(note_doc, patient_org_guid=patient_org_guid)
+            elif response_type == 'numeric':
+                # T-0029: the sender's own unit, else the order's. Never on a
+                # note or on an answer that is not a number.
+                _add_quantity_unit(doc, answer)
+                _add_unit(doc, (txn_map or {}).get(link_id) or {})
 
             # #296: each child is a CdrDeliveryLog. parent_guid is now
             # the parent log's guid (was InboundObservation.guid).
@@ -951,16 +966,7 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
                 provider_org_guid=org_guid,
                 data_origin=data_origin,          # #1014: a PROM answer is PGD
                 received_at=datetime.now(timezone.utc),
-                fhir_observation_json={**_qr_child_json(
-                    link_id, text, concept_code, concept_display, answer,
-                    report_payload.get('questionnaire', ''), parent.guid,
-                    value, response_type, group=group,
-                    # T-0022: a note is signed in the dashboard, never
-                    # endorsed in the CDR's EPS review queue.
-                    review_required=review_required and not note_doc,
-                    patient_org_guid=patient_org_guid),
-                    **({**note_doc, 'patient_org_guid': patient_org_guid}
-                       if note_doc else {})},
+                fhir_observation_json=doc,
                 operator_session_id=current_session_id(),  # X2 #408
                 # Without an item `code` there is no concept, and the row is
                 # stored but not forwarded — EXCEPT a review answer (#1043):
@@ -1172,6 +1178,32 @@ def _qr_child_json(link_id, text, concept_code, concept_display, answer,
         # retried when it cannot be asked still carries it.
         doc['patient_org_guid'] = patient_org_guid
     return doc
+
+
+def _add_unit(doc, txn):
+    """The transaction's unit on an answer that has none (T-0020), under the
+    keys ``enrich_from_transaction_map`` writes and the builder reads: ``unit``
+    is the code, ``unit_display`` the label."""
+    if doc.get('unit') or doc.get('unit_display'):
+        return
+    unit = txn.get('unit') or txn.get('unit_code')
+    if unit:
+        doc['unit'] = unit
+    if txn.get('unit_display'):
+        doc['unit_display'] = txn['unit_display']
+
+
+def _add_quantity_unit(doc, answer):
+    """The unit the sender stated on a ``valueQuantity`` (T-0029), under the
+    same keys as ``_add_unit``. Called first: a value sent in one unit must
+    never be labelled with the order's."""
+    quantity = answer.get('valueQuantity')
+    if not isinstance(quantity, dict):
+        return
+    if quantity.get('code'):
+        doc['unit'] = quantity['code']
+    if quantity.get('unit'):
+        doc['unit_display'] = quantity['unit']
 
 
 def _extract_qr_answer(answer, prefer_code=False):
