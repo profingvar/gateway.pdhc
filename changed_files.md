@@ -386,3 +386,10 @@ false for 11 files; a hand survey cannot be the gate here.
 - gateway_app/docs/api_documentation.md
 - gateway_app/tests/test_qr_units_t0029.py (NEW)
 - changed_files.md
+
+## 2027-01-01 — T-0030: a provider Clinical Note requires an active CarePlan
+- gateway_app/app/services/clinical_note.py — submit_provider: 403 CARE_PLAN_NOT_ACTIVE unless the linked CarePlan's status is exactly `active`; a missing status no longer passes. Deploy request.pdhc's T-0030 first
+- gateway_app/app/services/sr_context.py — care_plan_status docstring
+- gateway_app/docs/api_documentation.md
+- gateway_app/tests/test_clinical_note_t0012.py
+- changed_files.md

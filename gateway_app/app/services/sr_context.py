@@ -109,8 +109,9 @@ class SRContextResult:
 
     @property
     def care_plan_status(self):
-        """The CarePlan's own status, or '' when request.pdhc does not say
-        (it does not as of T-0022)."""
+        """The CarePlan's own status (T-0030): 'unknown' when request.pdhc
+        cannot find the CarePlan; '' when the ServiceRequest has none, or
+        request.pdhc predates the field."""
         return self._data.get('care_plan_status') or ''
 
     @property

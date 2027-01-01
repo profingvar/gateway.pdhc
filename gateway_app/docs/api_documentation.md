@@ -305,7 +305,11 @@ POST /api/v1/provider/clinical-note
 ```
 `service_request_guid` + `grant_token` are a grant you already hold for this
 patient; `care_plan_guid` must be the CarePlan that ServiceRequest is based on.
-The ServiceRequest must still be active when the note is sent.
+The ServiceRequest and its CarePlan must both be `active` when the note is sent;
+request.pdhc is asked each time. Any other CarePlan status (`draft`, `on-hold`,
+`completed`, `revoked`, `entered-in-error`, `unknown`), or none stated, is
+`CARE_PLAN_NOT_ACTIVE`. A ServiceRequest without a CarePlan is
+`CARE_PLAN_MISMATCH`.
 Errors: 404 `SR_NOT_FOUND`; 403 `SR_NOT_ACTIVE`, `CARE_PLAN_NOT_ACTIVE`,
 `SCOPE_VIOLATION`, `CARE_PLAN_MISMATCH`,
 `PATIENT_MISMATCH`, `CONTRACT_MISMATCH`, `CONTRACT_INACTIVE`, `GRANT_*`; 503

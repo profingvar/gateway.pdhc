@@ -269,7 +269,9 @@ def submit_provider(body):
                      'SERVICE_UNAVAILABLE', 503)
     if ctx.status != 'active':
         raise refuse('The ServiceRequest is not active', 'SR_NOT_ACTIVE', 403)
-    if ctx.care_plan_status and ctx.care_plan_status != 'active':
+    # T-0030: a linked CarePlan whose status is not stated is not active either.
+    # An order without a CarePlan is refused below, as a mismatch.
+    if ctx.care_plan_guid and ctx.care_plan_status != 'active':
         raise refuse('The CarePlan is not active', 'CARE_PLAN_NOT_ACTIVE', 403)
     # After the grant, so that only its holder learns whether a guess was right.
     if not ctx.care_plan_guid or ctx.care_plan_guid != note['care_plan_guid']:

@@ -45,6 +45,7 @@ class World:
             'service_request_guid': SR, 'patient_guid': PATIENT,
             'patient_org_guid': SR_ORG, 'requesting_org_guid': REQ_ORG,
             'care_plan_guid': PLAN, 'status': 'active',
+            'care_plan_status': 'active',
             'transactions': [
                 {'transaction_guid': TX, 'concept_guid': NOTE,
                  'concept_name': 'Clinical Note', 'response_type': 'text'},
@@ -702,16 +703,44 @@ def test_a_status_that_cannot_be_confirmed_is_503(client, world):
     assert CdrDeliveryLog.query.count() == 1
 
 
-@pytest.mark.parametrize('status,code', [
-    ('active', 202), (None, 202), ('completed', 403), ('revoked', 403)])
-def test_the_care_plan_must_be_active_when_its_status_is_known(
-        client, world, status, code):
+NOT_ACTIVE = ['draft', 'on-hold', 'completed', 'revoked', 'entered-in-error',
+              'unknown', 'Active', '', None, ...]
+
+
+@pytest.mark.parametrize('status', NOT_ACTIVE)
+def test_a_provider_note_on_a_care_plan_that_is_not_active_is_403(
+        client, world, status):
+    """T-0030. ``...`` is a request.pdhc that does not send the field."""
     world.ctx['care_plan_status'] = status
+    if status is ...:
+        del world.ctx['care_plan_status']
     r = provider(client)
-    assert r.status_code == code
-    if code == 403:
-        assert r.get_json()['code'] == 'CARE_PLAN_NOT_ACTIVE'
-        assert CdrDeliveryLog.query.count() == 0
+    assert (r.status_code, r.get_json()['code']) == (403, 'CARE_PLAN_NOT_ACTIVE')
+    assert CdrDeliveryLog.query.count() == 0
+    row = AuditLog.query.filter_by(event_type='clinical_note.rejected').one()
+    assert row.payload_snapshot['rejection_code'] == 'CARE_PLAN_NOT_ACTIVE'
+
+
+def test_a_care_plan_that_ends_after_it_was_cached_is_403(client, world):
+    assert provider(client).status_code == 202
+    world.ctx = {**world.ctx, 'care_plan_status': 'completed'}
+    r = provider(client)
+    assert (r.status_code, r.get_json()['code']) == (403, 'CARE_PLAN_NOT_ACTIVE')
+    assert CdrDeliveryLog.query.count() == 1
+
+
+def test_a_care_plan_taken_off_hold_accepts_notes_again(client, world):
+    world.ctx['care_plan_status'] = 'on-hold'
+    assert provider(client).status_code == 403
+    world.ctx = {**world.ctx, 'care_plan_status': 'active'}
+    assert provider(client).status_code == 202
+
+
+def test_an_order_without_a_care_plan_is_a_mismatch_not_an_inactive_plan(
+        client, world):
+    world.ctx.update(care_plan_guid=None, care_plan_status=None)
+    r = provider(client)
+    assert (r.status_code, r.get_json()['code']) == (403, 'CARE_PLAN_MISMATCH')
 
 
 def _form_with_pulse(client, **answer):
