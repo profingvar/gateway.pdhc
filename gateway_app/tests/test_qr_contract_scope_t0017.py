@@ -148,6 +148,14 @@ def test_an_uncoded_answer_is_stored_but_never_forwarded(
     assert audit.payload_snapshot['items_not_forwarded'] == 1
 
 
+@pytest.mark.parametrize('code', [['x'], [None], None],
+                         ids=['string', 'null-entry', 'null'])
+def test_a_malformed_code_is_an_uncoded_answer(client, code):
+    r = send(client, {**item('q1'), 'code': code})
+    assert r.status_code == 202, r.get_json()
+    assert r.get_json()['items_not_forwarded'] == 1
+
+
 # ── EPS review answers (#1043) ──────────────────────────────────────────
 
 @pytest.fixture
@@ -164,8 +172,9 @@ def test_uncoded_review_answers_pass_a_scoped_contract(client, app, review):
 
 
 @pytest.mark.parametrize('bad', [
-    item('allergy.status', OUT), item(OUT), item(OUT.replace('-', '').upper())],
-    ids=['code', 'guid-linkid', 'guid-linkid-respelled'])
+    item('allergy.status', OUT), item(OUT), item(OUT.replace('-', '').upper()),
+    item(f" {OUT.replace('-', '')}  ")],
+    ids=['code', 'guid-linkid', 'guid-linkid-respelled', 'guid-linkid-padded'])
 def test_the_review_flag_is_no_way_round_the_contract(client, review, bad):
     concept = bad['code'][0]['code'] if 'code' in bad else bad['linkId']
     assert_refused(send(client, bad, review_required=True), concept)

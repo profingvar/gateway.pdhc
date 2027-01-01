@@ -513,7 +513,7 @@ def _store_questionnaire_response(qr_in, *, sr_guid, patient_guid,
         elif rtype == 'numeric':
             # T-0034: the patient's own unit, else the order's. Never on a
             # note or on an answer that is not a number.
-            _add_quantity_unit(doc, answer)
+            _add_quantity_unit(doc, answer, txn)
             _add_unit(doc, txn)
         child = CdrDeliveryLog(
             patient_guid=patient_guid,

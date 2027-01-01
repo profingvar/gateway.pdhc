@@ -176,7 +176,9 @@ The patient routes have no provider contract and are not affected.
 **Units (T-0029).** A numeric answer is stored and forwarded with the `unit`
 (label) and `code` of its own `valueQuantity`. If it states neither, it gets
 the unit of the ServiceRequest transaction whose `transaction_guid` is the
-item's `linkId`. Without either, no unit is added. A Clinical Note and an
+item's `linkId`. Without either, no unit is added. If it states only one of
+the two and that names the transaction's own unit, the other is taken from the
+transaction. Any other `unit` sent without a `code` is used for both. A Clinical Note and an
 answer that is not a number never get a unit. The same holds for a
 `questionnaire_response` sent to `/patient-tasks/<sr>/report` (T-0034).
 

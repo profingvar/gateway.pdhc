@@ -925,9 +925,10 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
 
         link_id = item.get('linkId', '')
         text = item.get('text', '')
-        codes = item.get('code', [])
-        concept_code = codes[0].get('code', '') if codes else ''
-        concept_display = codes[0].get('display', '') if codes else text
+        codes = item.get('code') or []
+        coded = bool(codes) and isinstance(codes[0], dict)
+        concept_code = codes[0].get('code', '') if coded else ''
+        concept_display = codes[0].get('display', '') if coded else text
 
         for answer in answers:
             value, response_type = _extract_qr_answer(
@@ -948,8 +949,9 @@ def _store_questionnaire_response(sr_guid, patient_guid, org_guid,
             elif response_type == 'numeric':
                 # T-0029: the sender's own unit, else the order's. Never on a
                 # note or on an answer that is not a number.
-                _add_quantity_unit(doc, answer)
-                _add_unit(doc, (txn_map or {}).get(link_id) or {})
+                txn = (txn_map or {}).get(link_id) or {}
+                _add_quantity_unit(doc, answer, txn)
+                _add_unit(doc, txn)
 
             # #296: each child is a CdrDeliveryLog. parent_guid is now
             # the parent log's guid (was InboundObservation.guid).
@@ -1055,7 +1057,8 @@ def _qr_scope_refusals(leaves, note_docs, scope_result, review_required):
                        'return scope')
         else:
             codes = item.get('code') or []
-            concept = codes[0].get('code') if codes else None
+            concept = (codes[0].get('code')
+                       if codes and isinstance(codes[0], dict) else None)
             if not concept and review_required and _is_guid(link_id):
                 concept = link_id
             if not enforced or not concept or (
@@ -1069,7 +1072,7 @@ def _qr_scope_refusals(leaves, note_docs, scope_result, review_required):
 
 def _is_guid(value):
     try:
-        uuid.UUID(str(value))
+        uuid.UUID(str(value).strip())
     except ValueError:
         return False
     return True
@@ -1193,17 +1196,31 @@ def _add_unit(doc, txn):
         doc['unit_display'] = txn['unit_display']
 
 
-def _add_quantity_unit(doc, answer):
+def _add_quantity_unit(doc, answer, txn):
     """The unit the sender stated on a ``valueQuantity`` (T-0029), under the
     same keys as ``_add_unit``. Called first: a value sent in one unit must
-    never be labelled with the order's."""
+    never be labelled with the order's.
+
+    A sender may state only the label or only the code. When that one names
+    the order's own unit, the order supplies the other half. A different unit
+    sent as a label alone is used for both, so the code is never empty."""
     quantity = answer.get('valueQuantity')
     if not isinstance(quantity, dict):
         return
-    if quantity.get('code'):
-        doc['unit'] = quantity['code']
-    if quantity.get('unit'):
-        doc['unit_display'] = quantity['unit']
+    code, label = quantity.get('code'), quantity.get('unit')
+    order_code = txn.get('unit') or txn.get('unit_code')
+    order_label = txn.get('unit_display')
+    if label and not code:
+        if label in (order_code, order_label):
+            code, label = order_code or label, order_label or label
+        else:
+            code = label
+    elif code and not label and code in (txn.get('unit'), txn.get('unit_code')):
+        label = order_label
+    if code:
+        doc['unit'] = code
+    if label:
+        doc['unit_display'] = label
 
 
 def _extract_qr_answer(answer, prefer_code=False):

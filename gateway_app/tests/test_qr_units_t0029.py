@@ -6,6 +6,7 @@ import pytest
 
 from app.models import CdrDeliveryLog
 from app.services import cdr_forwarder
+from app.services.fhir_observation_builder import UNIT_SYSTEM
 from tests.test_clinical_note_t0012 import (NOTE, OTHER_CONCEPT, PROVIDER, SR,
                                             TX, TX2, world)  # noqa: F401 - fixture
 
@@ -80,6 +81,34 @@ def test_a_unit_the_sender_states_is_never_replaced(
         client, app, order, stated, unit, code):
     send(client, item({'valueQuantity': {'value': 1.2, **stated}}))
     assert unit_of(forwarded(app, order)[TX2]) == (1.2, unit, code)
+
+
+# What a sender may state on the order's `/min` (label `slag/min`), and the
+# (unit, code) that must reach the CDR. patientapp sends `unit` alone.
+@pytest.mark.parametrize('stated,unit,code', [
+    ({'unit': 'slag/min'}, 'slag/min', '/min'),
+    ({'unit': '/min'}, 'slag/min', '/min'),
+    ({'code': '/min'}, 'slag/min', '/min'),
+    ({'unit': '/s'}, '/s', '/s')],
+    ids=['order-label', 'order-code-as-unit', 'order-code', 'other-unit'])
+@pytest.mark.parametrize('code_key', ['unit', 'unit_code'])
+def test_half_a_unit_is_completed_from_the_order_only_when_it_is_the_orders(
+        client, app, order, code_key, stated, unit, code):
+    set_order_unit(order, {code_key: '/min', 'unit_display': 'slag/min'})
+    send(client, item({'valueQuantity': {'value': 72, **stated}}))
+    assert forwarded(app, order)[TX2]['valueQuantity'] == {
+        'value': 72.0, 'unit': unit, 'code': code, 'system': UNIT_SYSTEM}
+    (sent,) = order.ingested
+    assert sent['observation']['unit'] == code
+
+
+@pytest.mark.parametrize('txn', [{'unit': 'slag/min'}, {'unit_display': 'slag/min'}],
+                         ids=['code-only', 'label-only'])
+def test_an_order_with_half_a_unit_still_gives_both(client, app, order, txn):
+    set_order_unit(order, txn)
+    send(client, item({'valueQuantity': {'value': 72, 'unit': 'slag/min'}}))
+    assert unit_of(forwarded(app, order)[TX2]) == (72.0, 'slag/min', 'slag/min')
+    assert order.ingested[0]['observation']['unit'] == 'slag/min'
 
 
 def test_a_stated_unit_is_kept_on_an_item_that_is_no_transaction(client, app, order):

@@ -399,3 +399,10 @@ false for 11 files; a hand survey cannot be the gate here.
 - gateway_app/docs/api_documentation.md
 - gateway_app/tests/test_patient_units_t0034.py (NEW)
 - changed_files.md
+
+## 2027-01-01 — T-0034 (review blocker B1): a stated unit without a code
+- gateway_app/app/services/report_ingestion.py — a valueQuantity with only `unit` or only `code` gets the other half from the order when it names the order's unit; a different `unit` alone is used for both, so observation.unit is never empty. A malformed item `code` no longer fails the request; a padded GUID linkId is checked against the contract scope
+- gateway_app/app/services/patient_tasks.py — passes the transaction to _add_quantity_unit
+- gateway_app/docs/api_documentation.md
+- gateway_app/tests/test_patient_units_t0034.py, test_qr_units_t0029.py, test_qr_contract_scope_t0017.py
+- changed_files.md

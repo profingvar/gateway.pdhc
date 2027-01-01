@@ -6,6 +6,7 @@ import pytest
 
 from app.models import CdrDeliveryLog
 from app.services import cdr_forwarder
+from app.services.fhir_observation_builder import UNIT_SYSTEM
 from tests.test_clinical_note_t0012 import (APP, NOTE, PATIENT, SR, TX, TX2,
                                             UNIT, world)  # noqa: F401 - fixture
 
@@ -48,6 +49,23 @@ def test_a_unit_the_patient_states_is_never_replaced(
         client, app, order, stated, unit, code):
     send(client, {'valueQuantity': {'value': 72, **stated}})
     assert quantity(app, order) == (72.0, unit, code)
+
+
+# What a sender may state on the order's `/min` (label `slag/min`), and the
+# (unit, code) that must reach the CDR. patientapp sends `unit` alone.
+@pytest.mark.parametrize('stated,unit,code', [
+    ({'unit': 'slag/min'}, 'slag/min', '/min'),
+    ({'unit': '/min'}, 'slag/min', '/min'),
+    ({'code': '/min'}, 'slag/min', '/min'),
+    ({'unit': '/s'}, '/s', '/s')],
+    ids=['order-label', 'order-code-as-unit', 'order-code', 'other-unit'])
+def test_half_a_unit_is_completed_from_the_order_only_when_it_is_the_orders(
+        client, app, order, stated, unit, code):
+    send(client, {'valueQuantity': {'value': 72, **stated}})
+    sent = forwarded(app, order)
+    assert sent['fhir_resource']['valueQuantity'] == {
+        'value': 72.0, 'unit': unit, 'code': code, 'system': UNIT_SYSTEM}
+    assert sent['observation']['unit'] == code
 
 
 def test_a_stated_unit_is_kept_on_an_item_that_is_no_transaction(client, app, order):
